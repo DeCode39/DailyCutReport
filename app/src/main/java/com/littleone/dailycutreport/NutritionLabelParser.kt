@@ -6,6 +6,7 @@ import kotlin.math.abs
 class NutritionLabelParser {
     fun parse(documents: List<OcrTextDocument>): OcrReview {
         val candidates = mutableListOf<ScoredCandidate>()
+        val uncertain = mutableSetOf<OcrSelectionKey>()
         var servingLabel: String? = null
         var servings: Double? = null
         val warnings = linkedSetOf<String>()
@@ -17,11 +18,11 @@ class NutritionLabelParser {
             val documentScore = maxOf(documentScore(document), document.coverageScore)
             servingLabel = servingLabel ?: findServingLabel(text)
             servings = servings ?: findServings(text)
-            val hasServing = SERVING_MARKERS.any(text::contains) || findServingLabel(text) != null
-            val has100g = PER_100_G_MARKERS.any(text::contains)
-            val has100ml = PER_100_ML_MARKERS.any(text::contains)
+            val rows = visualRows(document)
+            val columns = columnOrder(rows.joinToString("\n") { it.text }).ifEmpty { columnOrder(text) }
+            val hasSize = findServingLabel(text) != null
 
-            visualRows(document).forEach { row ->
+            rows.forEach { row ->
                 val line = row.text
                 val nutrient = aliases.entries.firstOrNull { (_, terms) -> terms.any(line::contains) }?.key
                     ?: return@forEach
@@ -32,13 +33,17 @@ class NutritionLabelParser {
                 val lineBasis = basisIn(line)
                 val bases = when {
                     lineBasis != null -> listOf(lineBasis)
-                    amounts.size >= 2 && hasServing && has100g -> listOf(OcrBasis.PER_SERVING, OcrBasis.PER_100_G)
-                    amounts.size >= 2 && hasServing && has100ml -> listOf(OcrBasis.PER_SERVING, OcrBasis.PER_100_ML)
-                    has100g && !hasServing -> listOf(OcrBasis.PER_100_G)
-                    has100ml && !hasServing -> listOf(OcrBasis.PER_100_ML)
-                    else -> listOf(OcrBasis.PER_SERVING)
+                    amounts.size >= 2 && columns.size >= 2 -> columns
+                    amounts.size >= 2 && hasSize && columns.singleOrNull() != null &&
+                        columns.first() != OcrBasis.PER_SERVING -> listOf(OcrBasis.PER_SERVING, columns.first())
+                    else -> listOf(columns.singleOrNull() ?: OcrBasis.PER_SERVING)
                 }
                 amounts.take(bases.size).forEachIndexed { index, amount ->
+                    if (amount.value == null) {
+                        uncertain += OcrSelectionKey(nutrient, bases[index])
+                        warnings += "${nutrient.label} needs manual review: $line"
+                        return@forEachIndexed
+                    }
                     convert(nutrient, amount.value, amount.unit, line)?.let { (value, converted) ->
                         candidates += ScoredCandidate(
                             candidate = OcrCandidate(
@@ -68,6 +73,7 @@ class NutritionLabelParser {
                 .groupBy { it.candidate.basis }
             val selected = mutableMapOf<OcrBasis, OcrCandidate>()
             val alternatives = mutableMapOf<OcrBasis, List<OcrCandidate>>()
+            uncertain.filter { it.field == field }.forEach { alternatives[it.basis] = emptyList() }
             byBasis.forEach { (basis, values) ->
                 val distinct = mutableListOf<ScoredCandidate>()
                 values.sortedByDescending { it.score }.forEach { value ->
@@ -76,7 +82,7 @@ class NutritionLabelParser {
                     }
                 }
                 alternatives[basis] = distinct.map { it.candidate }
-                if (distinct.size == 1) {
+                if (distinct.size == 1 && OcrSelectionKey(field, basis) !in uncertain) {
                     selected[basis] = distinct.single().candidate
                 } else if (distinct.size > 1) {
                     warnings += "Conflicting ${field.label.lowercase()} values for ${basis.label.lowercase()} require review."
@@ -129,10 +135,28 @@ class NutritionLabelParser {
             .filter { it.text.isNotBlank() }
     }
 
-    private fun amountsIn(line: String): List<Amount> = AMOUNT.findAll(line).mapNotNull { match ->
-        val value = match.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return@mapNotNull null
-        Amount(value, match.groupValues[2].lowercase())
+    // Retain uncertain cells in the row so a later value never slides into the wrong column.
+    private fun amountsIn(line: String): List<Amount> = AMOUNT.findAll(line).map { match ->
+        val (limit, number, unit) = match.destructured
+        Amount(if (limit.isBlank()) labelNumber(number) else null, unit.lowercase())
     }.toList()
+
+    private fun labelNumber(number: String): Double? = when {
+        GROUPED.matches(number) -> number.replace(",", "").toDoubleOrNull()
+        else -> number.replace(',', '.').toDoubleOrNull()
+    }?.takeIf(Double::isFinite)
+
+    private fun columnOrder(text: String): List<OcrBasis> {
+        // Serving-size declarations above a table aren't column headings.
+        val headers = SERVING_SIZE.replace(text, "")
+        return listOf(
+            OcrBasis.PER_SERVING to SERVING_MARKERS,
+            OcrBasis.PER_100_G to PER_100_G_MARKERS,
+            OcrBasis.PER_100_ML to PER_100_ML_MARKERS
+        ).mapNotNull { (basis, markers) ->
+            headers.findAnyOf(markers)?.first?.let { it to basis }
+        }.sortedBy { it.first }.map { it.second }
+    }
 
     // Energy rows commonly print kcal and kJ for every column. Use one unit consistently before
     // assigning values to columns; otherwise the serving kJ value is mistaken for per-100 kcal.
@@ -182,7 +206,8 @@ class NutritionLabelParser {
             "公克", "克", "グラム" -> "g"
             else -> it.groupValues[2].lowercase()
         }
-        "1 serving (${it.groupValues[1].replace(',', '.')} $unit)"
+        val amount = labelNumber(it.groupValues[1]) ?: return@let null
+        "1 serving (${java.math.BigDecimal.valueOf(amount).stripTrailingZeros().toPlainString()} $unit)"
     }
 
     private fun findServings(text: String): Double? = SERVINGS.find(text)?.groupValues?.get(1)?.replace(',', '.')?.toDoubleOrNull()
@@ -202,7 +227,7 @@ class NutritionLabelParser {
         return abs(first - second) / scale > 0.05
     }
 
-    private data class Amount(val value: Double, val unit: String)
+    private data class Amount(val value: Double?, val unit: String)
     private data class RowEvidence(val text: String, val confidence: Double)
     private data class ScoredCandidate(val candidate: OcrCandidate, val score: Double, val sourceImage: Int)
 
@@ -217,9 +242,10 @@ class NutritionLabelParser {
             OcrField.FIBER to listOf("dietary fiber", "fibre", "fiber", "膳食纖維", "膳食纤维", "食物繊維"),
             OcrField.CALORIES to listOf("calories", "calorie", "energy", "熱量", "热量", "能量", "エネルギー")
         )
-        private val AMOUNT = Regex("(\\d+(?:[.,]\\d+)?)\\s*(kcal|kj|mg|g|大卡|千卡|千焦|千焦耳|毫克|公克|克|キロカロリー|キロジュール|ミリグラム|グラム)", RegexOption.IGNORE_CASE)
+        private val GROUPED = Regex("""[1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?""")
+        private val AMOUNT = Regex("([<>≤≥]|less than|少於|小于)?[ \\t]*([0-9][0-9.,]*)\\s*(kcal|kj|mg|g|大卡|千卡|千焦|千焦耳|毫克|公克|克|キロカロリー|キロジュール|ミリグラム|グラム)", RegexOption.IGNORE_CASE)
         private val SERVING_MARKERS = listOf("per serving", "每份", "每一份", "一份", "1食", "1食分", "一食")
-        private val PER_100_G_MARKERS = listOf("per 100 g", "per100g", "每100g", "每 100g", "每100公克", "每100克", "100gあたり", "100 gあたり")
+        private val PER_100_G_MARKERS = listOf("per 100 g", "per 100g", "per100g", "每100g", "每 100g", "每100公克", "每100克", "100gあたり", "100 gあたり")
         private val PER_100_ML_MARKERS = listOf("per 100 ml", "per 100ml", "per100ml", "每100ml", "每 100ml", "每100毫升", "每 100 毫升", "100mlあたり", "100 mlあたり")
         private val SALT_EQUIVALENT = listOf("salt equivalent", "食塩相当量", "食鹽相當量", "食盐相当量")
         private val TRANS_FAT_MARKERS = listOf("trans fat", "反式脂肪", "トランス脂肪")

@@ -188,6 +188,9 @@ class NutritionDatabaseTest {
         val matches = dao.observeProducts("100\\% Whey\\_Protein").first()
 
         assertEquals(listOf("literal"), matches.map { it.productId })
+        dao.saveProductWithExtras(ProductEntity(productId = "old", name = "100% Whey_Protein", expiresAtEpochMs = 50), emptyList())
+        val active = dao.searchAvailableProducts("100\\% Whey\\_Protein", 51).first()
+        assertEquals(listOf("literal"), active.map { it.productId })
     }
 
     @Test fun recentProductsReturnsTenUniqueProductsOrderedByLatestLog() = runBlocking {

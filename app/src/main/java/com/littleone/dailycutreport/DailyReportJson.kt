@@ -35,7 +35,7 @@ object DailyReportJson {
                 .put("forecastSource", state.burnForecast?.source?.name?.lowercase() ?: JSONObject.NULL)
                 .put("forecastConfidence", state.burnForecast?.confidence?.name?.lowercase() ?: JSONObject.NULL)
                 .put("forecastSampleDays", state.burnForecast?.sampleDays ?: 0)
-                .put("loggedIntakeKcal", calories(report.finalFoodCalories))
+                .put("loggedIntakeKcal", report.recordedIntake?.let(::calories) ?: JSONObject.NULL)
                 .put("burnMinusIntakeKcal", report.energyBalance.signedCaloriesOrNull()?.let(::calories) ?: JSONObject.NULL)
                 .put("verdict", report.verdict.name.lowercase())
                 .put("desiredDeficitKcal", calories(state.goals.desiredDeficitCalories))

@@ -47,6 +47,7 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -75,6 +76,23 @@ internal fun BulkDraftCard(
     val formFocus = rememberFormFocusCoordinator(*formSpecs.toTypedArray())
     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            draft.date?.let { date ->
+                val day by remember(date) { viewModel.observeCartDay(date) }.collectAsStateWithLifecycle(initialValue = null)
+                day?.let { baseline ->
+                    draft.impact(baseline)?.let { impact ->
+                        val energy = impact.caloriesLeft?.let {
+                            "${formatCalories(kotlin.math.abs(it))} kcal " + if (it < 0) "over" else "left"
+                        } ?: "Allowance unavailable"
+                        val protein = if (impact.proteinLeft == 0.0) "Protein goal met"
+                            else "${formatDecimal(impact.proteinLeft)} g protein left"
+                        val budget = if (baseline.goals.dailyBudgetMicros > 0) impact.budgetLeftMicros?.let {
+                            formatMoney(kotlin.math.abs(it), currencyCode) + if (it < 0) " over budget" else " left"
+                        } ?: "Budget unknown" else null
+                        Text("After checkout · " + listOfNotNull(energy, protein, budget).joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
             draft.copySummary?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             draft.items.forEach { item ->
                 Card(Modifier.fillMaxWidth()) {
@@ -326,8 +344,9 @@ internal fun ProductCatalogRow(product: ProductEntity, currencyCode: String, vie
             }
             Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
                 Text(product.name, style = MaterialTheme.typography.titleMedium)
-                Text(listOfNotNull(product.brand.takeIf { it.isNotBlank() }, product.servingLabel,
-                    "${formatCalories(product.calories)} kcal").joinToString(" · "),
+                Text(listOfNotNull(product.brand.takeIf { it.isNotBlank() }, product.purchaseAmount().displayParts().first(),
+                    "${formatCalories(product.calories * product.purchaseUnitServings)} kcal",
+                    product.purchasePriceMicros?.let { formatMoney(it, currencyCode) }).joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Box(Modifier.size(48.dp).semantics {
@@ -354,6 +373,12 @@ internal fun ProductCatalogRow(product: ProductEntity, currencyCode: String, vie
     }
 }
 
+private fun ProductEntity.purchaseAmount(): LoggedQuantity {
+    val unit = preferredQuantityUnit()
+    val spec = quantitySpec()
+    return LoggedQuantity(purchaseUnitServings, unit, spec.amountFor(purchaseUnitServings, unit) ?: purchaseUnitServings, spec)
+}
+
 @Composable
 private fun ProductNutritionPreview(product: ProductEntity, currencyCode: String, viewModel: FoodsViewModel) {
     var details by remember(product.productId) { mutableStateOf<ProductWithExtras?>(null) }
@@ -367,9 +392,7 @@ private fun ProductNutritionPreview(product: ProductEntity, currencyCode: String
     }
     val amount = product.purchaseUnitServings
     Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        val spec = product.quantitySpec()
-        val unit = product.preferredQuantityUnit()
-        val quantity = LoggedQuantity(amount, unit, spec.amountFor(amount, unit) ?: amount, spec)
+        val quantity = product.purchaseAmount()
         Text("One purchase unit · ${quantity.displayParts().joinToString(" · ")}", fontWeight = FontWeight.Bold)
         Text("Nutrition basis: ${product.servingLabel}", style = MaterialTheme.typography.bodySmall)
         Text("${formatCalories(product.calories * amount)} kcal · Protein ${(product.proteinG * amount).toDisplay()} g")

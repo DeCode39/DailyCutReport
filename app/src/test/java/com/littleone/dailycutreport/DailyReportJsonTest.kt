@@ -11,6 +11,16 @@ import java.time.LocalDate
 
 @RunWith(RobolectricTestRunner::class)
 class DailyReportJsonTest {
+    @Test fun unavailableBurnOrIntakeDoesNotInventABalance() {
+        fun energy(report: DailyReport) = JSONObject(DailyReportJson.encode(TodayUiState(report = report))).getJSONObject("energy")
+        val missing = DailyReport(LocalDate.of(2026, 8, 12), health = HealthSummary(totalCalories = 2200.0))
+        assertTrue(energy(missing).isNull("burnMinusIntakeKcal"))
+        assertTrue(energy(missing).isNull("loggedIntakeKcal"))
+        val recorded = missing.copy(nutrition = NutritionSummary(entries = 1))
+        assertEquals(2200L, energy(recorded).getLong("burnMinusIntakeKcal"))
+        assertTrue(energy(recorded.copy(health = HealthSummary(activeCalories = 400.0))).isNull("burnMinusIntakeKcal"))
+    }
+
     @Test fun emitsStructuredRoundedBarcodeFreeReport() {
         val date = LocalDate.of(2026, 8, 12)
         val state = TodayUiState(

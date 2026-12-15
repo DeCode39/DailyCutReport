@@ -1,6 +1,14 @@
-# Daily Cut Report 0.18.0
+# Daily Cut Report 0.19.0
 
-## New in 0.18.0 — Daily Ledger
+## New in 0.19.0 — Editable nutrition review
+
+- Correct values in the existing OCR review rows. Edits are local to the selected column; empty fields preserve existing values and zero is explicit. Source text stays visible. Only **Use selected values** transfers corrections to the product draft.
+- Support reversed column order, grouped thousands and compact per-100-g headers. Bounds such as `<0.5 g` require review. Show scaling to the configured serving amount; never infer density. Warn before saving nutrition changes that affect linked entries.
+- Catalog rows show the purchase quantity, calories and price. The cart previews remaining calories, protein and budget for its destination date. Unknown costs are not assumed free.
+- Follow today across midnight while retaining historical selections and cart dates. Do not calculate a deficit from active calories alone or missing intake. Show the available Health Connect fallback nutrients consistently when no local food has been logged.
+- Reuse OCR clients across crop variants, reuse unchanged crops within a review session, batch internal burn history reads, and filter ordinary catalog searches in Room. No additional permissions, schema changes or downloads. Version code **43**.
+
+## Previous: 0.18.0 — Daily Ledger
 
 - Android's four tabs share a black-and-yellow ledger layout. Today prioritizes balance, targets and the food log; Foods has compact catalog rows; Health leads with weight and trends; Settings groups planning and data controls. Primary actions have a dedicated row clear of the log.
 - Version code **42**. Upgrade in place from the previous public build; no new permissions, database migration, or encrypted backup format change.

@@ -252,7 +252,7 @@ internal fun TodayScreen(
         item { LedgerBalance(state) }
         item {
             NutritionTargetsCard(
-                state.report.nutrition, state.targets, expandedTargets,
+                state.report.effectiveNutrition, state.targets, expandedTargets,
                 title = if (state.goals.mode == GoalMode.DEFICIT) {
                     "Dynamic deficit goal"
                 } else "Nutrition targets",
@@ -261,7 +261,8 @@ internal fun TodayScreen(
                         "${state.report.projectedBurnCalories?.roundToInt()} estimated final burn − " +
                             "${state.goals.desiredDeficitCalories.roundToInt()} deficit = ${allowance.roundToInt()} kcal allowance"
                     } ?: "Refresh Health Connect to load a projected burn allowance."
-                } else null
+                } else null,
+                healthFallback = state.report.nutrition.entries == 0 && state.report.health.nutritionRecords > 0
             ) { expandedTargets = !expandedTargets }
         }
         item { Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -349,20 +350,24 @@ private fun NutritionTargetsCard(
     expanded: Boolean,
     title: String = "Nutrition targets",
     subtitle: String? = null,
+    healthFallback: Boolean = false,
     onToggle: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(title, style = MaterialTheme.typography.titleLarge)
             subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            if (healthFallback) Text("Calories, protein and sodium from Health Connect", style = MaterialTheme.typography.bodySmall)
             TargetRow("Calories", nutrition.calories, targets.calories, "kcal")
             TargetRow("Protein", nutrition.proteinG, targets.proteinG, "g")
             if (expanded) {
                 TargetRow("Sodium", nutrition.sodiumMg, targets.sodiumMg, "mg")
-                TargetRow("Carbs", nutrition.carbsG, targets.carbsG, "g")
-                TargetRow("Fat", nutrition.fatG, targets.fatG, "g")
-                TargetRow("Sugar", nutrition.sugarG, targets.sugarG, "g")
-                TargetRow("Fiber", nutrition.fiberG, targets.fiberG, "g")
-                TargetRow("Saturated fat", nutrition.saturatedFatG, targets.saturatedFatG, "g")
+                if (!healthFallback) {
+                    TargetRow("Carbs", nutrition.carbsG, targets.carbsG, "g")
+                    TargetRow("Fat", nutrition.fatG, targets.fatG, "g")
+                    TargetRow("Sugar", nutrition.sugarG, targets.sugarG, "g")
+                    TargetRow("Fiber", nutrition.fiberG, targets.fiberG, "g")
+                    TargetRow("Saturated fat", nutrition.saturatedFatG, targets.saturatedFatG, "g")
+                }
             }
             TextButton(onClick = onToggle) { Text(if (expanded) "Show less" else "More nutrients") }
     }
@@ -765,6 +770,7 @@ private fun BulkFoodLogCard(
 @Composable
 internal fun OcrCaptureScreen(
     viewModel: OcrViewModel,
+    productDraft: ProductEditorDraft?,
     onCancel: () -> Unit,
     onUse: (OcrNutritionDraft) -> Unit
 ) {
@@ -845,7 +851,7 @@ internal fun OcrCaptureScreen(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(16.dp),
+        modifier = Modifier.fillMaxSize().imePadding().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -915,63 +921,97 @@ internal fun OcrCaptureScreen(
             ) { Text(if (state.processing) "Reading labels…" else "Extract nutrition") }
             state.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
-        state.review?.let { review ->
-            item {
-                val defaultBasis = review.availableBases.firstOrNull() ?: OcrBasis.PER_SERVING
-                var selectedBasis by remember(review) { mutableStateOf(defaultBasis) }
-                Text("Review extracted values", style = MaterialTheme.typography.titleLarge)
-                Text("Select the label column to copy into the product editor.")
-                review.availableBases.forEach { basis ->
-                    if (selectedBasis == basis) Button(onClick = { selectedBasis = basis }, modifier = Modifier.fillMaxWidth()) {
-                        Text(basis.label)
-                    } else OutlinedButton(onClick = { selectedBasis = basis }, modifier = Modifier.fillMaxWidth()) {
-                        Text(basis.label)
-                    }
-                }
-                review.proposals.forEach { proposal ->
-                    val key = OcrSelectionKey(proposal.field, selectedBasis)
-                    val options = proposal.alternatives[selectedBasis].orEmpty()
-                    val selectedId = state.selections[key]
-                    if (options.size <= 1) {
-                        val candidate = options.firstOrNull() ?: proposal.candidates[selectedBasis]
-                        MetricRow(
-                            proposal.field.label,
-                            candidate?.let { "${it.value.toReviewInput()} ${it.unit}${if (it.converted) " (converted)" else ""}" } ?: "Not found"
-                        )
-                        candidate?.let {
-                            Text("${it.engine.label}: ${it.sourceText}", style = MaterialTheme.typography.bodySmall)
-                        }
-                    } else {
-                        Text("${proposal.field.label} — choose a result", fontWeight = FontWeight.Bold)
-                        options.forEach { candidate ->
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                RadioButton(
-                                    selected = selectedId == candidate.candidateId,
-                                    onClick = { viewModel.selectCandidate(proposal.field, selectedBasis, candidate.candidateId) }
-                                )
-                                Column(Modifier.weight(1f)) {
-                                    Text("${candidate.value.toReviewInput()} ${candidate.unit} · ${candidate.engine.label}")
-                                    Text(candidate.sourceText, style = MaterialTheme.typography.bodySmall)
-                                }
-                            }
-                        }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(
-                                selected = selectedId == null,
-                                onClick = { viewModel.selectCandidate(proposal.field, selectedBasis, null) }
-                            )
-                            Text("Leave blank")
-                        }
-                    }
-                }
-                review.warnings.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
-                Button(
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { onUse(review.draftFor(selectedBasis, state.selections)) }
-                ) { Text("Use selected values") }
-            }
+        state.review?.let { form ->
+            item { OcrReviewFields(form, viewModel::updateReview, onUse, productDraft) }
         }
         item { OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("Cancel") } }
+    }
+}
+
+@Composable
+internal fun OcrReviewFields(
+    form: OcrReviewForm,
+    onChange: (OcrReviewForm) -> Unit,
+    onUse: (OcrNutritionDraft) -> Unit,
+    productDraft: ProductEditorDraft? = null
+) {
+    val review = form.review
+    val adjustment = remember(form, productDraft) {
+        runCatching { form.draft?.let { productDraft?.adjustOcrBasis(it) ?: it } }
+    }
+    val focus = rememberFormFocusCoordinator(*review.proposals.map { FormImeSpec(it.field.name) }.toTypedArray())
+    Column(Modifier.fillMaxWidth()) {
+        Text("Review extracted values", style = MaterialTheme.typography.titleLarge)
+        Text("Choose a column and edit values as needed. Clear a field to skip it.")
+        review.availableBases.forEach { basis ->
+            val choose = { onChange(form.copy(basis = basis)) }
+            if (form.basis == basis) Button(onClick = choose, modifier = Modifier.fillMaxWidth()) {
+                Text(basis.label)
+            } else OutlinedButton(onClick = choose, modifier = Modifier.fillMaxWidth()) {
+                Text(basis.label)
+            }
+        }
+        review.proposals.forEach { proposal ->
+            val field = proposal.field
+            val options = proposal.alternatives[form.basis].orEmpty()
+            val selectedId = form.selections[OcrSelectionKey(field, form.basis)]
+            val invalid = field in form.invalidFields
+            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(field.label, Modifier.weight(1f))
+                OutlinedTextField(
+                    value = form.text(field),
+                    onValueChange = { onChange(form.edit(field, it)) },
+                    modifier = Modifier.weight(1f).formImeField(field.name, focus)
+                        .semantics { contentDescription = "${field.label} (${field.storageUnit})" },
+                    suffix = { Text(field.storageUnit) },
+                    singleLine = true,
+                    isError = invalid,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = focus.action(field.name)),
+                    keyboardActions = focus.actions(field.name)
+                )
+            }
+            if (invalid) Text("Enter a number of 0 or more, or clear the field.",
+                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            if (options.size <= 1) {
+                (options.firstOrNull() ?: proposal.candidates[form.basis])?.let {
+                    val conversion = if (it.converted) " (converted)" else ""
+                    Text("${it.engine.label}$conversion: ${it.sourceText}", style = MaterialTheme.typography.bodySmall)
+                }
+            } else {
+                options.forEach { candidate ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(
+                            selected = selectedId == candidate.candidateId,
+                            onClick = { onChange(form.select(field, candidate.candidateId)) }
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text("${candidate.value.toReviewInput()} ${candidate.unit} · ${candidate.engine.label}")
+                            Text(candidate.sourceText, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(
+                        selected = form.text(field).isBlank(),
+                        onClick = { onChange(form.select(field, null)) }
+                    )
+                    Text("Leave blank")
+                }
+            }
+        }
+        review.warnings.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+        adjustment.exceptionOrNull()?.let { Text(it.message.orEmpty(), color = MaterialTheme.colorScheme.error) }
+        adjustment.getOrNull()?.takeIf { it !== form.draft }?.let { scaled ->
+            val calories = scaled.values[OcrField.CALORIES]?.let { " · ${formatDecimal(it)} kcal" }.orEmpty()
+            val size = productDraft?.quantityMode?.measureUnit?.let { "${productDraft.measurePerServing} ${it.shortLabel}" }
+                ?: scaled.servingLabel
+            Text("Values will be scaled to $size$calories", color = MaterialTheme.colorScheme.primary)
+        }
+        Button(
+            modifier = Modifier.fillMaxWidth(),
+            enabled = adjustment.getOrNull()?.values?.isNotEmpty() == true,
+            onClick = { form.draft?.let(onUse) }
+        ) { Text("Use selected values") }
     }
 }
 
@@ -1961,14 +2001,21 @@ internal fun ProductEditorScreen(
     )
     var pendingReview by remember { mutableStateOf<Pair<ProductEntity, List<ProductExtraNutrientEntity>>?>(null) }
     pendingReview?.let { pending ->
+        val warnings = NutritionVerifier.review(pending.first, pending.second).warnings
+        val changes = draft.existing?.nutritionChanges(pending.first, pending.second).orEmpty()
         AlertDialog(
             onDismissRequest = { pendingReview = null },
             title = { Text("Review nutrition") },
-            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                NutritionVerifier.review(pending.first, pending.second).warnings.forEach { Text(it) }
-                if (product != null) Text("Saving nutrition corrections updates linked historical entries.")
+            text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                warnings.forEach { Text(it) }
+                if (changes.isNotEmpty() && linkedUsage.entries > 0) {
+                    Text("Updates ${linkedUsage.entries} linked entries across ${linkedUsage.dates} days. Prices stay unchanged.")
+                    changes.forEach { Text(it) }
+                }
             } },
-            confirmButton = { TextButton(onClick = { pendingReview = null; onSave(pending.first, pending.second, 1.0) }) { Text("Save anyway") } },
+            confirmButton = { TextButton(onClick = { pendingReview = null; onSave(pending.first, pending.second, 1.0) }) {
+                Text(if (warnings.isEmpty()) "Save changes" else "Save anyway")
+            } },
             dismissButton = { TextButton(onClick = { pendingReview = null }) { Text("Review values") } }
         )
     }
@@ -2041,7 +2088,8 @@ internal fun ProductEditorScreen(
             val extras = parseExtras(productId, draft.extras)
             val review = NutritionVerifier.review(entity, extras)
             require(review.errors.isEmpty()) { review.errors.joinToString(" ") }
-            if (review.warnings.isNotEmpty()) pendingReview = entity to extras
+            val affectsHistory = linkedUsage.entries > 0 && !draft.existing?.nutritionChanges(entity, extras).isNullOrEmpty()
+            if (review.warnings.isNotEmpty() || affectsHistory) pendingReview = entity to extras
             else onSave(entity, extras, 1.0)
         }.onFailure { validationError = it.message ?: "Check nutrition values." }
     }

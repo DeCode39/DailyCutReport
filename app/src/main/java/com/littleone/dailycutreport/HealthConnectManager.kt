@@ -197,14 +197,17 @@ class HealthConnectManager(private val context: Context) : HealthDataSource {
             healthConnectStatus = nutritionStatus,
             providerFullDayCalories = providerFullDayCalories,
             recordedThroughEpochMs = end.toEpochMilli(),
-            internalActivity = readInternalActivity(hc, start, end, sessions)
+            internalActivity = readInternalActivity(hc, start, end, sessions, aggregate)
         )
     }
 
     private suspend fun readInternalActivity(
-        hc: HealthConnectClient, start: Instant, end: Instant, sessions: List<ExerciseSessionRecord>
+        hc: HealthConnectClient, start: Instant, end: Instant, sessions: List<ExerciseSessionRecord>,
+        sameRange: androidx.health.connect.client.aggregate.AggregationResult?
     ): InternalActivity? = try {
-        calculateInternalActivity(hc, start, end, sessions)
+        if (sessions.isEmpty() && sameRange != null) {
+            InternalActivity(sameRange[DistanceRecord.DISTANCE_TOTAL]?.inKilometers, sameRange[StepsRecord.COUNT_TOTAL])
+        } else calculateInternalActivity(hc, start, end, sessions)
     } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
     catch (_: Exception) {
         // The experimental comparison must not block the authoritative Health Connect refresh.
@@ -289,6 +292,7 @@ class HealthConnectManager(private val context: Context) : HealthDataSource {
             )
             val daySessions = sessions.filter { it.startTime >= dayStart && it.startTime < dayEnd }
             val dayNutrition = nutritionByDate[date].orEmpty()
+            val recordedThrough = minOf(dayEnd, Instant.now())
             HealthSummary(
                 steps = aggregate[StepsRecord.COUNT_TOTAL] ?: 0L,
                 distanceKm = aggregate[DistanceRecord.DISTANCE_TOTAL]?.inKilometers ?: 0.0,
@@ -308,9 +312,10 @@ class HealthConnectManager(private val context: Context) : HealthDataSource {
                 healthConnectStatus = if (NUTRITION_PERMISSION in granted) {
                     "Activity and nutrition history loaded from Health Connect"
                 } else "Activity history loaded from Health Connect",
-                recordedThroughEpochMs = minOf(dayEnd, Instant.now()).toEpochMilli(),
-                internalActivity = readInternalActivity(hc, dayStart, minOf(dayEnd, Instant.now()),
-                    sessions.filter { it.startTime < dayEnd && it.endTime > dayStart })
+                recordedThroughEpochMs = recordedThrough.toEpochMilli(),
+                internalActivity = readInternalActivity(hc, dayStart, recordedThrough,
+                    sessions.filter { it.startTime < recordedThrough && it.endTime > dayStart },
+                    aggregate.takeIf { recordedThrough == dayEnd })
             )
         }
         val weights = if (WEIGHT_PERMISSION in granted) {

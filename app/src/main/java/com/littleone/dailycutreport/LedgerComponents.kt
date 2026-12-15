@@ -88,9 +88,8 @@ internal fun LedgerStrip(leftLabel: String, left: String, rightLabel: String, ri
 @Composable
 internal fun LedgerBalance(state: TodayUiState) {
     val report = state.report
-    val burn = report.manual.burnCalories ?: report.projectedBurnCalories
-    val hasIntake = report.nutrition.entries > 0 || report.health.nutritionRecords > 0 || report.manual.foodCalories != null
-    val intake = report.finalFoodCalories.takeIf { hasIntake }
+    val burn = report.projectedBurnCalories
+    val intake = report.recordedIntake
     val balance = if (burn != null && intake != null) burn - intake else null
     val allowanceLeft = intake?.let { state.calorieAllowance?.minus(it) }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -98,6 +97,7 @@ internal fun LedgerBalance(state: TodayUiState) {
         LedgerNumber(balance?.let { formatCalories(abs(it)) }, "kcal")
         Text(when {
             balance == null -> if (burn == null) "Burn unavailable for this date" else "No intake recorded for this date"
+            state.goals.mode == GoalMode.CALORIE -> "${formatCalories(state.goals.calories)} kcal intake goal"
             else -> "${formatCalories(state.goals.desiredDeficitCalories)} kcal deficit goal"
         }, style = MaterialTheme.typography.bodySmall)
         allowanceLeft?.let {

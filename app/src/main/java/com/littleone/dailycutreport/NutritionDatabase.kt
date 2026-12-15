@@ -312,6 +312,8 @@ interface NutritionDao {
     @Upsert suspend fun upsertHealthProfile(profile: HealthProfileEntity)
     @Query("SELECT * FROM weight_entries WHERE date BETWEEN :startDate AND :endDate ORDER BY recordedAtEpochMs")
     fun observeWeightEntries(startDate: String, endDate: String): Flow<List<WeightEntryEntity>>
+    @Query("SELECT * FROM weight_entries WHERE date BETWEEN :startDate AND :endDate")
+    suspend fun weightsBetween(startDate: String, endDate: String): List<WeightEntryEntity>
     @Query("SELECT * FROM weight_entries ORDER BY recordedAtEpochMs") suspend fun allWeightEntries(): List<WeightEntryEntity>
     @Upsert suspend fun upsertWeightEntry(entry: WeightEntryEntity)
     @Upsert suspend fun upsertWeightEntries(entries: List<WeightEntryEntity>)
@@ -340,6 +342,15 @@ interface NutritionDao {
     suspend fun extrasForProduct(productId: String): List<ProductExtraNutrientEntity>
     @Query("SELECT * FROM products WHERE name LIKE '%' || :query || '%' ESCAPE '\\' OR brand LIKE '%' || :query || '%' ESCAPE '\\' OR COALESCE(barcode, '') LIKE '%' || :query || '%' ESCAPE '\\' ORDER BY favorite DESC, name LIMIT 100")
     fun observeProducts(query: String): Flow<List<ProductEntity>>
+
+    @Query("""SELECT * FROM products WHERE (expiresAtEpochMs IS NULL OR expiresAtEpochMs > :now)
+        AND (name LIKE '%' || :query || '%' ESCAPE '\' OR brand LIKE '%' || :query || '%' ESCAPE '\'
+        OR barcode LIKE '%' || :query || '%' ESCAPE '\')
+        ORDER BY name COLLATE NOCASE, brand COLLATE NOCASE, productId LIMIT 100""")
+    fun searchAvailableProducts(query: String, now: Long): Flow<List<ProductEntity>>
+
+    @Query("SELECT * FROM products WHERE expiresAtEpochMs IS NOT NULL ORDER BY createdAt DESC, productId")
+    fun observeTemporaryProducts(): Flow<List<ProductEntity>>
     @Query("""
         SELECT p.* FROM products p
         JOIN daily_food_logs f ON f.productId = p.productId
@@ -790,6 +801,7 @@ interface NutritionDao {
     }
 
     @Query("SELECT value FROM app_metadata WHERE `key` = :key LIMIT 1") suspend fun metadata(key: String): String?
+    @Query("SELECT * FROM app_metadata WHERE `key` IN (:keys)") suspend fun metadataForKeys(keys: List<String>): List<AppMetadataEntity>
     @Query("SELECT value FROM app_metadata WHERE `key` = :key LIMIT 1") fun observeMetadata(key: String): Flow<String?>
     @Upsert suspend fun upsertMetadata(metadata: AppMetadataEntity)
     @Query("DELETE FROM app_metadata WHERE `key` = :key") suspend fun deleteMetadata(key: String)

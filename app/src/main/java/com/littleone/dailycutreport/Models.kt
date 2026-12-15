@@ -211,13 +211,15 @@ data class DailyReport(
     val manual: ManualOverrides = ManualOverrides(),
     val savedAtEpochMs: Long = System.currentTimeMillis()
 ) {
+    // Active energy alone is not a full-day burn, and missing intake is not a logged zero.
     val projectedBurnCalories: Double?
-        get() = health.totalCalories.takeIf { it.isFinite() && it > 0.0 }
+        get() = (manual.burnCalories ?: health.totalCalories).takeIf { it.isFinite() && it > 0.0 }
 
-    val finalBurnCalories: Double
-        get() = manual.burnCalories ?: health.totalCalories.takeIf { it > 0.0 }
-            ?: health.activeCalories.takeIf { it > 0.0 }
-            ?: 0.0
+    val recordedIntake: Double?
+        get() = finalFoodCalories.takeIf { manual.foodCalories != null || nutrition.entries > 0 || health.nutritionRecords > 0 }
+
+    val effectiveNutrition: NutritionSummary
+        get() = nutrition.copy(calories = finalFoodCalories, proteinG = finalProteinG, sodiumMg = finalSodiumMg)
 
     val finalFoodCalories: Double
         get() = manual.foodCalories
@@ -237,9 +239,12 @@ data class DailyReport(
             ?: health.nutritionSodiumMg.takeIf { health.nutritionRecords > 0 }
             ?: 0.0
 
-    val deficitCalories: Double get() = finalBurnCalories - finalFoodCalories
-
-    val energyBalance: EnergyBalance get() = calculateEnergyBalance(finalBurnCalories, finalFoodCalories)
+    val energyBalance: EnergyBalance
+        get() {
+            val burn = projectedBurnCalories ?: return EnergyBalance.Unavailable
+            val intake = recordedIntake ?: return EnergyBalance.Unavailable
+            return calculateEnergyBalance(burn, intake)
+        }
 
     val verdict: DayVerdict
         get() = when {
@@ -253,7 +258,6 @@ data class DailyReport(
         get() = when {
             manual.burnCalories != null -> "Manual override"
             health.totalCalories > 0.0 -> "Health Connect total calories"
-            health.activeCalories > 0.0 -> "Health Connect active calories"
             else -> "Missing"
         }
 

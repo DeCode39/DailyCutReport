@@ -23,6 +23,26 @@ import org.junit.Test
 import java.time.LocalDate
 import java.time.LocalTime
 
+@android.annotation.TargetApi(29)
+internal fun captureSyntheticReleaseMedia(name: String) {
+    if (InstrumentationRegistry.getArguments().getString("captureReleaseMedia") != "true") return
+    val context = InstrumentationRegistry.getInstrumentation().targetContext
+    SystemClock.sleep(700)
+    val bitmap = requireNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
+    // UTP can uninstall the test app before the host pulls artifacts. MediaStore output
+    // survives that cleanup; app-private external files do not.
+    val uri = requireNotNull(context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+        ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "$name.png")
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/DailyCutReleaseMedia")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }))
+    requireNotNull(context.contentResolver.openOutputStream(uri)).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+    bitmap.recycle()
+}
+
 /** CI-only synthetic demo data; never reads a user's device or copies old release images. */
 class ReleaseScreenshotsTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
@@ -62,20 +82,7 @@ class ReleaseScreenshotsTest {
         }
         fun capture(name: String) {
             compose.waitForIdle()
-            SystemClock.sleep(700)
-            val bitmap = requireNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
-            // UTP can uninstall the test app before the host pulls artifacts. MediaStore output
-            // survives that cleanup; app-private external files do not.
-            val uri = requireNotNull(context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, "$name.png")
-                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/DailyCutReleaseMedia")
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
-                }))
-            requireNotNull(context.contentResolver.openOutputStream(uri)).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            context.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
-            bitmap.recycle()
+            captureSyntheticReleaseMedia(name)
         }
         for (tab in listOf("Today", "Foods", "Health", "Settings")) {
             compose.onNode(hasText(tab) and hasClickAction() and

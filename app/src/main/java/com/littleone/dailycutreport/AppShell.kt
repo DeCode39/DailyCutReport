@@ -65,6 +65,17 @@ fun DailyCutApp(
         val selectedDate by dateViewModel.selectedDate.collectAsStateWithLifecycle()
         val snackbarHostState = remember { SnackbarHostState() }
         val scope = rememberCoroutineScope()
+        androidx.lifecycle.compose.LifecycleStartEffect(dateViewModel) {
+            val job = scope.launch {
+                while (true) {
+                    val now = java.time.ZonedDateTime.now()
+                    dateViewModel.onDayChanged(now.toLocalDate())
+                    val midnight = now.toLocalDate().plusDays(1).atStartOfDay(now.zone)
+                    kotlinx.coroutines.delay(java.time.Duration.between(now, midnight).toMillis().coerceAtLeast(1L))
+                }
+            }
+            onStopOrDispose { job.cancel() }
+        }
         var snackbarJob by remember { mutableStateOf<Job?>(null) }
         var scanContext by remember {
             mutableStateOf(ScanLaunchContext(ScanTarget.BULK_CART, selectedDate))
@@ -281,6 +292,7 @@ fun DailyCutApp(
                 composable("ocr") {
                     OcrCaptureScreen(
                         viewModel = ocrViewModel,
+                        productDraft = (foodState.workflow as? FoodWorkflowState.EditProduct)?.draft,
                         onCancel = { navController.popBackStack() },
                         onUse = { draft ->
                             foodsViewModel.applyOcr(draft)

@@ -7,6 +7,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.sync.Mutex
@@ -146,30 +148,48 @@ class DefaultDailyCutRepository(
         goalAssistant.saveBody(profile)
     }
 
-    private suspend fun saveInternalBurn(date: LocalDate, raw: HealthSummary) {
+    private suspend fun saveInternalBurns(summaries: Map<LocalDate, HealthSummary>) {
+        if (summaries.isEmpty()) return
         val profile = goalAssistant.state().profile ?: return
-        val activity = raw.internalActivity ?: run { dao.deleteMetadata(internalBurnKey(date)); return }
-        val through = raw.recordedThroughEpochMs?.let(Instant::ofEpochMilli) ?: Instant.now()
-        val weights = dao.allWeightEntries().filter {
-            it.date <= date.toString() && it.date >= date.minusDays(27).toString() &&
-                it.recordedAtEpochMs <= through.toEpochMilli() && it.weightKg.isFinite() && it.weightKg in 35.0..250.0
-        }
-        val latestDate = weights.maxOfOrNull { it.date }
-        val latestWeights = weights.filter { it.date == latestDate }.map { it.weightKg }.sorted()
-        val weight = if (latestWeights.isEmpty()) profile.weightKg else
-            (latestWeights[(latestWeights.size - 1) / 2] + latestWeights[latestWeights.size / 2]) / 2
+        val first = summaries.keys.min()
+        val last = summaries.keys.max()
+        val weights = dao.weightsBetween(first.minusDays(27).toString(), last.toString())
+            .filter { it.weightKg in 35.0..250.0 }.groupBy { LocalDate.parse(it.date) }
+        val keys = generateSequence(first.minusDays(28)) { it.plusDays(1) }.takeWhile { it < last }
+            .map(::internalBurnKey).toList()
+        val cache = dao.metadataForKeys(keys).associate { it.key to InternalBurnEstimate.decode(it.value) }.toMutableMap()
         val zone = ZoneId.systemDefault()
-        val history = (1L..28L).mapNotNull { offset ->
-            val day = date.minusDays(offset)
-            InternalBurnEstimate.decode(dao.metadata(internalBurnKey(day)))?.takeIf {
-                it.refreshedAtEpochMs >= day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() &&
-                    !it.explanation.contains("Movement data missing")
-            }?.let { (it.movementKcal + it.exerciseKcal) /
-                (java.time.Duration.between(day.atStartOfDay(zone), day.plusDays(1).atStartOfDay(zone)).seconds / 3600.0) }
+        // Later days in the same refresh must use the newly computed history, not stale snapshots.
+        for ((date, raw) in summaries.toSortedMap()) {
+            val key = internalBurnKey(date)
+            val activity = raw.internalActivity
+            if (activity == null) {
+                cache.remove(key)
+                dao.deleteMetadata(key)
+                continue
+            }
+            val through = raw.recordedThroughEpochMs?.let(Instant::ofEpochMilli) ?: Instant.now()
+            val latest = (0L..27L).firstNotNullOfOrNull { offset ->
+                weights[date.minusDays(offset)]?.filter { it.recordedAtEpochMs <= through.toEpochMilli() }
+                    ?.takeIf { it.isNotEmpty() }
+            }
+            val amounts = latest.orEmpty().map { it.weightKg }.sorted()
+            val weight = if (amounts.isEmpty()) profile.weightKg else
+                (amounts[(amounts.size - 1) / 2] + amounts[amounts.size / 2]) / 2
+            val history = (1L..28L).mapNotNull { offset ->
+                val day = date.minusDays(offset)
+                val previous = cache[internalBurnKey(day)] ?: return@mapNotNull null
+                val end = day.plusDays(1).atStartOfDay(zone)
+                if (previous.refreshedAtEpochMs < end.toInstant().toEpochMilli() ||
+                    previous.explanation.contains("Movement data missing")) return@mapNotNull null
+                (previous.movementKcal + previous.exerciseKcal) /
+                    (java.time.Duration.between(day.atStartOfDay(zone), end).seconds / 3600.0)
+            }
+            val estimate = InternalBurnEngine.estimate(date, through, zone, profile, weight, activity, history,
+                if (latest == null) "body-profile weight (${profile.reviewedOn})" else "daily median weight (${latest.first().date})")
+            cache[key] = estimate
+            dao.upsertMetadata(AppMetadataEntity(key, estimate.toJson().toString()))
         }
-        val estimate = InternalBurnEngine.estimate(date, through, zone, profile, weight, activity, history,
-            if (latestDate == null) "body-profile weight (${profile.reviewedOn})" else "daily median weight ($latestDate)")
-        dao.upsertMetadata(AppMetadataEntity(internalBurnKey(date), estimate.toJson().toString()))
     }
 
     override suspend fun initialize() = initializationMutex.withLock {
@@ -225,23 +245,28 @@ class DefaultDailyCutRepository(
         while (true) { emit(System.currentTimeMillis()); kotlinx.coroutines.delay(60_000) }
     }
 
-    override fun observeProducts(query: String): Flow<List<ProductEntity>> =
-        combine(dao.observePlannerProducts(), catalogClock) { products, now ->
-            val text = query.trim()
-            products.filter { it.isAvailableAt(now) && listOf(it.name, it.brand, it.barcode.orEmpty())
-                .any { value -> value.contains(text, ignoreCase = true) } }.take(100)
-        }.flowOn(Dispatchers.IO)
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    override fun observeProducts(query: String): Flow<List<ProductEntity>> {
+        val text = query.trim()
+        // SQLite LIKE folds ASCII only. Keep Unicode case-insensitive search for non-ASCII queries.
+        val results = if (text.all { it.code < 128 }) {
+            catalogClock.flatMapLatest { now -> dao.searchAvailableProducts(text.escapeLikePattern(), now) }
+        } else combine(dao.observePlannerProducts(), catalogClock) { products, now ->
+            products.asSequence().filter { it.isAvailableAt(now) && (it.name.contains(text, ignoreCase = true) ||
+                it.brand.contains(text, ignoreCase = true) || it.barcode.orEmpty().contains(text, ignoreCase = true)) }
+                .take(100).toList()
+        }
+        return results.distinctUntilChanged().flowOn(Dispatchers.IO)
+    }
 
     override fun observeTemporaryMeals(): Flow<List<ProductEntity>> =
-        combine(dao.observePlannerProducts(), catalogClock) { products, now ->
-            products.filter { it.expiresAtEpochMs != null && it.isAvailableAt(now) }
-                .sortedWith(compareByDescending<ProductEntity> { it.createdAt }.thenBy { it.productId })
-        }.flowOn(Dispatchers.IO)
+        combine(dao.observeTemporaryProducts(), catalogClock) { products, now ->
+            products.filter { it.isAvailableAt(now) }
+        }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     override fun observeRecentProducts(): Flow<List<ProductEntity>> =
-        combine(dao.observeRecentProducts(), catalogClock) { products, _ ->
-            products.filter { it.expiresAtEpochMs == null }
-        }.flowOn(Dispatchers.IO)
+        dao.observeRecentProducts().map { products -> products.filter { it.expiresAtEpochMs == null } }
+            .flowOn(Dispatchers.IO)
 
     override fun observePlannerProducts(): Flow<List<ProductEntity>> =
         dao.observePlannerProducts().flowOn(Dispatchers.IO)
@@ -348,9 +373,11 @@ class DefaultDailyCutRepository(
         val input = withContext(Dispatchers.IO) {
             val current = (dao.userGoals() ?: UserGoalsEntity()).toDomain()
             val goals = if (date < LocalDate.now()) goalAssistant.state().goalsFor(date, current) else current
-            val nutrition = dao.totalsForDate(dateKey).toSummary(emptyMap())
+            val report = (dao.dailyReport(dateKey) ?: DailyReportEntity(date = dateKey))
+                .toDomain(dao.totalsForDate(dateKey).toSummary(emptyMap()))
+            val nutrition = report.effectiveNutrition
             val rawSpending = dao.spendingForDate(dateKey)
-            val projectedBurn = dao.dailyReport(dateKey)?.totalCalories?.takeIf { it.isFinite() && it > 0.0 }
+            val projectedBurn = report.projectedBurnCalories
             val loggedServings = dao.foodLogsForDate(dateKey)
                 .mapNotNull { log -> log.productId?.let { it to log.quantity } }
                 .groupBy(keySelector = Pair<String, Double>::first, valueTransform = Pair<String, Double>::second)
@@ -462,7 +489,7 @@ class DefaultDailyCutRepository(
             dao.upsertDailyReport(existing.withHealth(summary))
             dao.upsertMetadata(activityCoverage(date, raw))
             dao.upsertMetadata(AppMetadataEntity(burnForecastMetadataKey(date), BurnForecastCodec.encode(forecast)))
-            saveInternalBurn(date, raw)
+            saveInternalBurns(mapOf(date to raw))
         }
         DailyCutWidgetUpdater.updateAll(context)
         return !raw.totalBurnMissing
@@ -809,7 +836,7 @@ class DefaultDailyCutRepository(
                 imported.walkingSessions.map(WalkingSessionSample::toEntity),
                 forecasts + persistedSummaries.map { (day, summary) -> activityCoverage(day, summary) }, imported.weightAccess
             )
-            persistedSummaries.toSortedMap().forEach { (date, summary) -> saveInternalBurn(date, summary) }
+            saveInternalBurns(persistedSummaries)
             dao.upsertMetadata(AppMetadataEntity(HEALTH_HISTORY_SYNC_DAY_KEY, today.toString()))
             dao.upsertMetadata(AppMetadataEntity(HEALTH_HISTORY_SYNC_STATUS_KEY, refreshedAt.toString()))
             val yesterday = today.minusDays(1)

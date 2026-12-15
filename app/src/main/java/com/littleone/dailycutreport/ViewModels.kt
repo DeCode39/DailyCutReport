@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CompletableDeferred
@@ -28,11 +29,18 @@ import kotlinx.coroutines.sync.withLock
 import java.time.LocalDate
 
 class ReportDateViewModel : ViewModel() {
-    private val _selectedDate = MutableStateFlow(LocalDate.now())
+    private var lastToday = LocalDate.now()
+    private val _selectedDate = MutableStateFlow(lastToday)
     val selectedDate: StateFlow<LocalDate> = _selectedDate
 
+    fun onDayChanged(today: LocalDate) {
+        if (_selectedDate.value == lastToday || _selectedDate.value > today) _selectedDate.value = today
+        lastToday = today
+    }
+
     fun select(date: LocalDate) {
-        _selectedDate.value = date.coerceAtMost(LocalDate.now())
+        lastToday = LocalDate.now()
+        _selectedDate.value = date.coerceAtMost(lastToday)
     }
 
     fun previous() = select(_selectedDate.value.minusDays(1))
@@ -622,6 +630,10 @@ class FoodsViewModel(
         if (notify) viewModelScope.launch { _events.emit(FoodUiEvent.Message("Added ${product.name} to cart.")) }
     }
 
+    internal fun observeCartDay(date: LocalDate) = combine(
+        repository.observeReport(date), repository.observeGoals(date), repository.observeSpending(date), ::CartDay
+    )
+
     fun openCart() { if (bulkDraft.value.items.isNotEmpty()) cartVisible.value = true }
     fun closeCart() { if (!cartSubmitting.value) cartVisible.value = false }
 
@@ -1050,17 +1062,17 @@ class FoodsViewModel(
 }
 
 internal fun ProductEditorDraft.mergeOcr(ocr: OcrNutritionDraft): ProductEditorDraft {
-    fun accepted(field: OcrField, previous: String): String = ocr.values[field]?.toEntryText() ?: previous
-    val inferred = when (ocr.basis) {
-        OcrBasis.PER_100_G -> ProductQuantitySpec(QuantityMode.WEIGHT_ONLY, 100.0)
-        OcrBasis.PER_100_ML -> ProductQuantitySpec(QuantityMode.VOLUME_ONLY, 100.0)
-        OcrBasis.PER_SERVING -> inferQuantitySpec(ocr.servingLabel).spec
-    }
-    val canSeedQuantity = existing == null && quantityMode == QuantityMode.SERVING_ONLY && measurePerServing.isBlank()
+    val adjusted = adjustOcrBasis(ocr)
+    fun accepted(field: OcrField, previous: String): String = adjusted.values[field]?.toEntryText() ?: previous
+    val inferred = ocr.quantitySpec()
+    val canSeedQuantity = canSeedOcrQuantity()
     return copy(
-        servingLabel = ocr.servingLabel?.takeIf(String::isNotBlank) ?: servingLabel,
+        servingLabel = if (canSeedQuantity && ocr.servingLabel.isNotBlank()) ocr.servingLabel else servingLabel,
         quantityMode = if (canSeedQuantity) inferred.mode else quantityMode,
         measurePerServing = if (canSeedQuantity) inferred.measurePerServing?.toEntryText().orEmpty() else measurePerServing,
+        purchaseMeasure = if (canSeedQuantity && inferred.measureAvailable) {
+            parseEntryNumber(purchaseServings)?.let { inferred.amountFor(it, requireNotNull(inferred.measureUnit)) }?.toEntryText().orEmpty()
+        } else purchaseMeasure,
         preferredLogUnit = if (canSeedQuantity && !inferred.mode.servingAvailable) inferred.measureUnit ?: QuantityUnit.SERVINGS else preferredLogUnit,
         calories = accepted(OcrField.CALORIES, calories),
         protein = accepted(OcrField.PROTEIN, protein),
@@ -1070,8 +1082,39 @@ internal fun ProductEditorDraft.mergeOcr(ocr: OcrNutritionDraft): ProductEditorD
         sugar = accepted(OcrField.SUGAR, sugar),
         fiber = accepted(OcrField.FIBER, fiber),
         saturatedFat = accepted(OcrField.SATURATED_FAT, saturatedFat),
-        ocrDraft = ocr
+        ocrDraft = adjusted
     )
+}
+
+private fun ProductEditorDraft.canSeedOcrQuantity() = existing == null &&
+    quantityMode == QuantityMode.SERVING_ONLY && measurePerServing.isBlank() &&
+    (servingLabel.isBlank() || servingLabel == "1 serving")
+
+private fun OcrNutritionDraft.quantitySpec() = when (basis) {
+    OcrBasis.PER_100_G -> ProductQuantitySpec(QuantityMode.WEIGHT_ONLY, 100.0)
+    OcrBasis.PER_100_ML -> ProductQuantitySpec(QuantityMode.VOLUME_ONLY, 100.0)
+    OcrBasis.PER_SERVING -> inferQuantitySpec(servingLabel).spec
+}
+
+/** A label column must refer to the same physical quantity as the product's nutrient fields. */
+internal fun ProductEditorDraft.adjustOcrBasis(ocr: OcrNutritionDraft): OcrNutritionDraft {
+    if (canSeedOcrQuantity()) return ocr
+    val source = ocr.quantitySpec()
+    val target = if (quantityMode.measureAvailable) ProductQuantitySpec(quantityMode, parseEntryNumber(measurePerServing))
+        else inferQuantitySpec(servingLabel).spec
+    if (source.measureUnit == null && quantityMode.servingAvailable) return ocr
+    if (ocr.basis == OcrBasis.PER_SERVING && target.measureUnit == null) return ocr
+    val from = source.measurePerServing
+    val to = target.measurePerServing
+    require(source.measureUnit == target.measureUnit && from != null && from > 0 && to != null && to > 0) {
+        "Choose a matching column or set the product's serving weight or volume first."
+    }
+    if (from == to) return ocr
+    return ocr.copy(servingLabel = servingLabel, values = ocr.values.mapValues { (_, value) ->
+        java.math.BigDecimal.valueOf(value).multiply(java.math.BigDecimal.valueOf(to))
+            .divide(java.math.BigDecimal.valueOf(from), java.math.MathContext.DECIMAL64).toDouble()
+            .also { require(it.isFinite()) { "Check the serving size." } }
+    })
 }
 
 data class OcrUiState(
@@ -1079,8 +1122,7 @@ data class OcrUiState(
     val language: OcrLanguage = OcrLanguage.AUTO,
     val preparing: Boolean = false,
     val processing: Boolean = false,
-    val review: OcrReview? = null,
-    val selections: Map<OcrSelectionKey, String> = emptyMap(),
+    val review: OcrReviewForm? = null,
     val message: String? = null
 )
 
@@ -1091,12 +1133,19 @@ class OcrViewModel(
     private val _uiState = MutableStateFlow(OcrUiState())
     val uiState: StateFlow<OcrUiState> = _uiState
     private var extractionJob: Job? = null
+    private var cachedRows = emptyMap<android.net.Uri, List<OcrTextDocument>>()
+
+    private fun invalidateReview() {
+        extractionJob?.cancel()
+        _uiState.value = _uiState.value.copy(processing = false, review = null, message = null)
+    }
 
     suspend fun preview(uri: android.net.Uri, rotationDegrees: Int) = preprocessor.preview(uri, rotationDegrees)
 
     suspend fun prepareImage(uri: android.net.Uri, crop: CropRegion, rotationDegrees: Int): Boolean {
         if (_uiState.value.images.size >= 3 || _uiState.value.preparing) return false
-        _uiState.value = _uiState.value.copy(preparing = true, review = null, message = null)
+        invalidateReview()
+        _uiState.value = _uiState.value.copy(preparing = true)
         return runCatching { preprocessor.prepare(uri, crop, rotationDegrees) }
             .onSuccess { prepared ->
                 _uiState.value = _uiState.value.copy(
@@ -1114,12 +1163,17 @@ class OcrViewModel(
     }
 
     fun removeImage(image: PreparedOcrImage) {
+        invalidateReview()
+        cachedRows = cachedRows - image.uri
         preprocessor.delete(image.uri)
         _uiState.value = _uiState.value.copy(images = _uiState.value.images - image, review = null)
     }
 
     fun setLanguage(language: OcrLanguage) {
-        _uiState.value = _uiState.value.copy(language = language, review = null)
+        if (_uiState.value.language == language) return
+        invalidateReview()
+        cachedRows = emptyMap()
+        _uiState.value = _uiState.value.copy(language = language)
     }
 
     fun extract() {
@@ -1127,39 +1181,29 @@ class OcrViewModel(
         if (state.processing || state.images.isEmpty()) return
         extractionJob = viewModelScope.launch {
             _uiState.value = state.copy(processing = true, message = null)
-            when (val result = ocr.extract(state.images.map { it.uri }, state.language)) {
-                is OcrResult.Success -> applyReview(result.review, processing = false)
+            val images = state.images.map { it.uri }
+            // Explicit retries still rerun OCR. When adding a crop only read the new image.
+            val result = ocr.extract(images, state.language, if (state.review == null) cachedRows else emptyMap())
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            when (result) {
+                is OcrResult.Success -> {
+                    cachedRows = result.review.documents.groupBy { images[it.sourceImage] }
+                    _uiState.value = _uiState.value.copy(processing = false, review = OcrReviewForm(result.review))
+                }
                 is OcrResult.Failed -> _uiState.value = _uiState.value.copy(processing = false, message = result.message)
                 OcrResult.Cancelled -> _uiState.value = _uiState.value.copy(processing = false)
             }
         }
     }
 
-    fun selectCandidate(field: OcrField, basis: OcrBasis, candidateId: String?) {
-        val key = OcrSelectionKey(field, basis)
-        _uiState.value = _uiState.value.copy(
-            selections = _uiState.value.selections.toMutableMap().apply {
-                if (candidateId == null) remove(key) else put(key, candidateId)
-            }
-        )
-    }
-
-    private fun applyReview(review: OcrReview, processing: Boolean? = null) {
-        val automaticSelections = review.proposals.flatMap { proposal ->
-            proposal.candidates.map { (basis, candidate) ->
-                OcrSelectionKey(proposal.field, basis) to candidate.candidateId
-            }
-        }.toMap()
-        _uiState.value = _uiState.value.copy(
-            processing = processing ?: _uiState.value.processing,
-            review = review,
-            selections = automaticSelections
-        )
+    fun updateReview(form: OcrReviewForm) {
+        _uiState.value = _uiState.value.copy(review = form)
     }
 
     fun reset() {
         extractionJob?.cancel()
         extractionJob = null
+        cachedRows = emptyMap()
         _uiState.value = OcrUiState()
         preprocessor.cleanup()
     }

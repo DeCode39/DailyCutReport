@@ -117,13 +117,6 @@ data class OcrReview(
         basis: OcrBasis,
         selections: Map<OcrSelectionKey, String> = emptyMap()
     ): OcrNutritionDraft {
-        val values = proposals.mapNotNull { proposal ->
-            val selectedId = selections[OcrSelectionKey(proposal.field, basis)]
-            val candidate = selectedId?.let { id ->
-                proposal.alternatives[basis]?.firstOrNull { it.candidateId == id }
-            } ?: proposal.candidates[basis]
-            candidate?.let { proposal.field to it.value }
-        }.toMap()
         val selectedCandidates = proposals.mapNotNull { proposal ->
             val selectedId = selections[OcrSelectionKey(proposal.field, basis)]
             selectedId?.let { id -> proposal.alternatives[basis]?.firstOrNull { it.candidateId == id } }
@@ -131,14 +124,61 @@ data class OcrReview(
         }
         return OcrNutritionDraft(
             basis = basis,
-            servingLabel = servingLabel ?: when (basis) {
-                OcrBasis.PER_SERVING -> "1 serving"
+            servingLabel = when (basis) {
+                OcrBasis.PER_SERVING -> servingLabel.orEmpty()
                 OcrBasis.PER_100_G -> "100 g"
                 OcrBasis.PER_100_ML -> "100 ml"
             },
-            values = values,
+            values = selectedCandidates.associate { it.field to it.value },
             conversions = selectedCandidates.filter { it.converted }.map { it.field }.toSet()
         )
+    }
+}
+
+/** Corrections belong to one label column and never change the original OCR evidence. */
+data class OcrReviewForm(
+    val review: OcrReview,
+    val basis: OcrBasis = review.availableBases.firstOrNull() ?: OcrBasis.PER_SERVING,
+    val selections: Map<OcrSelectionKey, String> = emptyMap(),
+    private val edits: Map<OcrSelectionKey, String> = emptyMap()
+) {
+    private val selected = review.draftFor(basis, selections)
+
+    fun text(field: OcrField): String = edits[OcrSelectionKey(field, basis)]
+        ?: selected.values[field]?.toEntryText().orEmpty()
+
+    fun edit(field: OcrField, text: String): OcrReviewForm {
+        val key = OcrSelectionKey(field, basis)
+        return copy(edits = edits + (key to text), selections = selections - key)
+    }
+
+    fun select(field: OcrField, candidateId: String?): OcrReviewForm {
+        val key = OcrSelectionKey(field, basis)
+        return copy(
+            selections = if (candidateId == null) selections - key else selections + (key to candidateId),
+            edits = edits - key
+        )
+    }
+
+    val invalidFields: Set<OcrField>
+    val draft: OcrNutritionDraft?
+
+    init {
+        val invalid = mutableSetOf<OcrField>()
+        val values = selected.values.toMutableMap()
+        val conversions = selected.conversions.toMutableSet()
+        for ((key, text) in edits) {
+            if (key.basis != basis) continue
+            conversions.remove(key.field)
+            val number = parseEntryNumber(text)
+            when {
+                text.isBlank() -> values.remove(key.field)
+                number == null || number < 0 -> invalid.add(key.field)
+                else -> values[key.field] = number
+            }
+        }
+        invalidFields = invalid
+        draft = if (invalid.isEmpty()) selected.copy(values = values, conversions = conversions) else null
     }
 }
 
