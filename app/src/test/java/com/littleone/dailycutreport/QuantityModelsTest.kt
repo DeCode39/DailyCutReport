@@ -7,6 +7,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QuantityModelsTest {
+    @Test fun servingLabelsMatchPrimaryAndConvertedAmounts() {
+        val spec = ProductQuantitySpec(QuantityMode.SERVING_AND_WEIGHT, 40.0)
+        assertEquals("1 serving", LoggedQuantity(1.0, QuantityUnit.SERVINGS, 1.0, spec).displayParts().first())
+        assertEquals("1 serving", LoggedQuantity(1.0, QuantityUnit.GRAMS, 40.0, spec).displayParts().last())
+        assertEquals("2 servings", LoggedQuantity(2.0, QuantityUnit.SERVINGS, 2.0, spec).displayParts().first())
+    }
+
     @Test fun servingAndWeightConvertsInBothDirections() {
         val spec = ProductQuantitySpec(QuantityMode.SERVING_AND_WEIGHT, 40.0)
         assertEquals(2.0, spec.servingsFor(80.0, QuantityUnit.GRAMS)!!, 1e-9)

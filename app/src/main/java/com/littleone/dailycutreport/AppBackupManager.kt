@@ -42,7 +42,8 @@ class EncryptedAppBackupManager(
                 weights = dao.allWeightEntries(),
                 walkingSessions = dao.allWalkingSamples(),
                 goalAssistant = dao.metadata(GoalAssistantState.KEY)?.let(GoalAssistantCodec::decode),
-                deletedProductIds = dao.deletedProductIds()
+                deletedProductIds = dao.deletedProductIds(),
+                activitySample = dao.metadata(ActivitySample.KEY)?.let(ActivitySampleCodec::decode)
             )
         ).toByteArray(Charsets.UTF_8)
         val encrypted = BackupCrypto.encrypt(payload, password)
@@ -83,7 +84,8 @@ class EncryptedAppBackupManager(
         dao.replaceUserData(
             payload.products, payload.productExtras, payload.reports, payload.foodLogs,
             payload.dailyExtras, payload.goals, payload.healthProfile, payload.weights,
-            payload.walkingSessions, payload.goalAssistant?.let(GoalAssistantCodec::encode), payload.deletedProductIds
+            payload.walkingSessions, payload.goalAssistant?.let(GoalAssistantCodec::encode), payload.deletedProductIds,
+            payload.activitySample?.let { ActivitySampleCodec.encode(it).toString() }
         )
     }
 
@@ -104,7 +106,8 @@ data class BackupPayload(
     val weights: List<WeightEntryEntity> = emptyList(),
     val walkingSessions: List<WalkingSessionSampleEntity> = emptyList(),
     val goalAssistant: GoalAssistantState? = null,
-    val deletedProductIds: List<String> = emptyList()
+    val deletedProductIds: List<String> = emptyList(),
+    val activitySample: ActivitySample? = null
 )
 
 object BackupCrypto {
@@ -192,6 +195,7 @@ object BackupJson {
         put("walkingSessions", JSONArray().apply { payload.walkingSessions.forEach { put(it.toJson()) } })
         payload.goalAssistant?.let { put("goalAssistant", JSONObject(GoalAssistantCodec.encode(it))) }
         put("deletedProductIds", JSONArray(payload.deletedProductIds))
+        payload.activitySample?.let { put("activitySample", ActivitySampleCodec.encode(it)) }
     }.toString()
 
     fun decode(json: String): BackupPayload {
@@ -215,7 +219,9 @@ object BackupJson {
             (0 until ids.length()).map { ids.getString(it).also { id -> require(id.isNotBlank() && id.length <= 256) } }
         }.orEmpty()
         require(deleted.distinct().size == deleted.size && deleted.none { id -> products.any { it.productId == id } }) { "Invalid deleted food IDs." }
-        return BackupPayload(products, productExtras, reports, logs, dailyExtras, goals, healthProfile, weights, walking, assistant, deleted)
+        val sample = if (schema == 8 && !root.isNull("activitySample"))
+            ActivitySampleCodec.decode(root.getJSONObject("activitySample")) else null
+        return BackupPayload(products, productExtras, reports, logs, dailyExtras, goals, healthProfile, weights, walking, assistant, deleted, sample)
     }
 
     private fun validate(

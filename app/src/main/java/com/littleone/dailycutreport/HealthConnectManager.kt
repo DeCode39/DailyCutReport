@@ -52,6 +52,7 @@ interface HealthDataSource {
     suspend fun hasWeightPermission(): Boolean = false
     suspend fun hasWeightWritePermission(): Boolean = false
     suspend fun writeWeights(entries: List<WeightEntry>, staleIds: Set<String>, version: Long) { error("Weight export unavailable") }
+    suspend fun collectActivitySample(): ActivitySample = error("Activity sampling unavailable")
     suspend fun readDailySummary(date: LocalDate): HealthSummary
     suspend fun readHealthHistory(startDate: LocalDate, endDate: LocalDate): HealthHistoryImport =
         HealthHistoryImport(emptyMap(), emptyList(), emptyList())
@@ -382,6 +383,16 @@ class HealthConnectManager(private val context: Context) : HealthDataSource {
             )
         }
         return HealthWriteSummary(records.size, date)
+    }
+
+    override suspend fun collectActivitySample(): ActivitySample {
+        val hc = client ?: error(availabilityMessage())
+        check(hasCorePermissions()) { "Grant activity permissions first." }
+        return ActivitySampler(hc, context).collect { range ->
+            readAllExerciseSessions(hc, range).map { session ->
+                SampleInterval(session.startTime.toEpochMilli(), session.endTime.toEpochMilli(), session.exerciseType)
+            }
+        }
     }
 
     private suspend fun readAllExerciseSessions(

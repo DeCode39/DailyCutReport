@@ -66,6 +66,13 @@ class DailyLedgerDeviceTest {
             compose.onNodeWithText("New food").assertIsDisplayed()
             compose.waitUntil(10_000) { compose.onAllNodesWithText("Rice bowl").fetchSemanticsNodes().isNotEmpty() }
             capture("foods")
+            val foodVm = ViewModelProvider(compose.activity)[FoodsViewModel::class.java]
+            val cart = foodVm.uiState.value.bulkDraft
+            compose.onNodeWithContentDescription("Remove Rice bowl from favorites").performScrollTo().performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription("Favorite Rice bowl").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithContentDescription("Favorite Rice bowl").performClick()
+            compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription("Remove Rice bowl from favorites").fetchSemanticsNodes().isNotEmpty() }
+            check(cart == foodVm.uiState.value.bulkDraft)
             tab("Health").performClick()
             compose.waitUntil(10_000) { compose.onAllNodesWithText("LATEST WEIGHT").fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("Weight").assertHasClickAction()

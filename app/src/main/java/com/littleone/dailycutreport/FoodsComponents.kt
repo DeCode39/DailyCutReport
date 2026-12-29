@@ -349,6 +349,19 @@ internal fun ProductCatalogRow(product: ProductEntity, currencyCode: String, vie
                     product.purchasePriceMicros?.let { formatMoney(it, currencyCode) }).joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            if (product.expiresAtEpochMs == null) {
+                androidx.compose.material3.IconToggleButton(
+                    checked = product.favorite,
+                    onCheckedChange = { viewModel.toggleFavorite(product) },
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Icon(
+                        painterResource(if (product.favorite) R.drawable.ic_star_filled else R.drawable.ic_star_outline),
+                        contentDescription = if (product.favorite) "Remove ${product.name} from favorites" else "Favorite ${product.name}",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
             Box(Modifier.size(48.dp).semantics {
                 contentDescription = "Preview nutrition for ${product.name}"
                 onClick { previewPinned = !previewPinned; true }
@@ -407,9 +420,6 @@ private fun ProductNutritionPreview(product: ProductEntity, currencyCode: String
             TextButton(onClick = { viewModel.editProduct(product) }) { Text("Edit / keep permanently") }
         }
         TextButton(onClick = { viewModel.duplicateOneTime(product) }) { Text("Duplicate as one-time meal") }
-        if (product.expiresAtEpochMs == null) TextButton(onClick = { viewModel.toggleFavorite(product) }) {
-            Text(if (product.favorite) "★ Remove favorite" else "☆ Favorite")
-        }
     }
 }
 

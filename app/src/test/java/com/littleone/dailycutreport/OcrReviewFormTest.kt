@@ -24,6 +24,20 @@ class OcrReviewFormTest {
         assertEquals("100", original.text(OcrField.CALORIES))
     }
 
+    @Test fun failedScanStillAllowsEveryFieldAndServingSizeWithoutFabricatingValues() {
+        val empty = OcrReviewForm(OcrReview(warnings = listOf("No readable text")))
+        assertTrue(empty.draft!!.values.isEmpty())
+        val form = OcrField.entries.fold(empty) { fields, field -> fields.edit(field, field.ordinal.toString()) }
+            .copy(servingLabel = "1 serving (40 g)")
+        assertEquals(8, form.draft!!.values.size)
+        assertEquals(0.0, form.draft.values.getValue(OcrField.CALORIES), 0.0)
+        val measured = form.copy(basis = OcrBasis.PER_100_ML)
+        assertEquals("100 ml", measured.draft!!.servingLabel)
+        assertTrue(measured.draft.values.isEmpty())
+        assertEquals("1 serving (40 g)", measured.copy(basis = OcrBasis.PER_SERVING).draft!!.servingLabel)
+        assertEquals("40", ProductEditorDraft().mergeOcr(form.draft).measurePerServing)
+    }
+
     @Test fun invalidOrPartialInputCannotSilentlyBecomeZero() {
         val original = review("Per serving\nFat 6 g")
         for (value in listOf("-1", "5.", "1..2", "bad", "NaN")) {

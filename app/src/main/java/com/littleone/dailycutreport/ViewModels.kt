@@ -1190,7 +1190,10 @@ class OcrViewModel(
                     cachedRows = result.review.documents.groupBy { images[it.sourceImage] }
                     _uiState.value = _uiState.value.copy(processing = false, review = OcrReviewForm(result.review))
                 }
-                is OcrResult.Failed -> _uiState.value = _uiState.value.copy(processing = false, message = result.message)
+                is OcrResult.Failed -> _uiState.value = _uiState.value.copy(
+                    processing = false,
+                    review = OcrReviewForm(OcrReview(warnings = listOf(result.message)))
+                )
                 OcrResult.Cancelled -> _uiState.value = _uiState.value.copy(processing = false)
             }
         }
@@ -1226,6 +1229,41 @@ data class SettingsUiState(
 )
 
 class SettingsViewModel(private val repository: DailyCutRepository) : ViewModel() {
+    val activitySample by lazy {
+        repository.observeActivitySample().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    }
+    private val _sampling = MutableStateFlow(false)
+    val sampling: StateFlow<Boolean> = _sampling
+
+    fun collectActivitySample() {
+        if (!_sampling.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                val result = repository.collectActivitySample()
+                _uiState.value = _uiState.value.copy(message = if (result.isSuccess)
+                    "Activity sample saved locally. Export a new encrypted backup to include it."
+                else "Could not collect activity. Check permissions and data, then retry. Saved data is unchanged.")
+            } finally {
+                _sampling.value = false
+            }
+        }
+    }
+
+    fun clearActivitySample() {
+        if (!_sampling.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            try {
+                repository.clearActivitySample()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _uiState.value = _uiState.value.copy(message = "Could not remove activity sample.")
+            } finally {
+                _sampling.value = false
+            }
+        }
+    }
+
     fun saveBodyProfile(profile: GoalAssistantProfile, onSuccess: () -> Unit) = viewModelScope.launch {
         runCatching { repository.saveBodyProfile(profile) }.onSuccess { onSuccess() }
             .onFailure { _uiState.value = _uiState.value.copy(message = it.message) }

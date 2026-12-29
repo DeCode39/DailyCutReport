@@ -29,6 +29,9 @@ interface DailyCutRepository {
     fun observeReport(date: LocalDate): Flow<DailyReport>
     fun observeBurnForecast(date: LocalDate): Flow<BurnForecast?> = flowOf(null)
     fun observeInternalBurn(date: LocalDate): Flow<InternalBurnEstimate?> = flowOf(null)
+    fun observeActivitySample(): Flow<ActivitySample?> = flowOf(null)
+    suspend fun collectActivitySample(): Result<Unit> = Result.failure(IllegalStateException("Sampling unavailable"))
+    suspend fun clearActivitySample() {}
     suspend fun saveBodyProfile(profile: GoalAssistantProfile) {}
     fun observeFoodLogs(date: LocalDate): Flow<List<FoodLogSnapshot>>
     fun observeProducts(query: String): Flow<List<ProductEntity>>
@@ -740,8 +743,27 @@ class DefaultDailyCutRepository(
     }
 
     override suspend fun restoreBackup(uri: android.net.Uri, password: CharArray): Result<Unit> = runCatching {
-        backupManager.restore(uri, password)
+        historySyncMutex.withLock { backupManager.restore(uri, password) }
         DailyCutWidgetUpdater.updateAll(context)
+    }
+
+    override fun observeActivitySample(): Flow<ActivitySample?> =
+        dao.observeMetadata(ActivitySample.KEY).distinctUntilChanged().map { value ->
+            value?.let { runCatching { ActivitySampleCodec.decode(it) }.getOrNull() }
+        }
+
+    override suspend fun collectActivitySample(): Result<Unit> = healthRefreshResult {
+        historySyncMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val sample = healthConnect.collectActivitySample()
+                check(sample.observedDays > 0) { "No activity data found." }
+                dao.upsertMetadata(AppMetadataEntity(ActivitySample.KEY, ActivitySampleCodec.encode(sample).toString()))
+            }
+        }
+    }
+
+    override suspend fun clearActivitySample() {
+        historySyncMutex.withLock { dao.deleteMetadata(ActivitySample.KEY) }
     }
 
     override fun healthConnectAvailable(): Boolean = healthConnect.isAvailable()

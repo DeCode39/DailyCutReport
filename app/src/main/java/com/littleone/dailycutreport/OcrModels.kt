@@ -140,7 +140,8 @@ data class OcrReviewForm(
     val review: OcrReview,
     val basis: OcrBasis = review.availableBases.firstOrNull() ?: OcrBasis.PER_SERVING,
     val selections: Map<OcrSelectionKey, String> = emptyMap(),
-    private val edits: Map<OcrSelectionKey, String> = emptyMap()
+    private val edits: Map<OcrSelectionKey, String> = emptyMap(),
+    val servingLabel: String = review.servingLabel.orEmpty()
 ) {
     private val selected = review.draftFor(basis, selections)
 
@@ -178,7 +179,10 @@ data class OcrReviewForm(
             }
         }
         invalidFields = invalid
-        draft = if (invalid.isEmpty()) selected.copy(values = values, conversions = conversions) else null
+        draft = if (invalid.isEmpty()) selected.copy(
+            servingLabel = if (basis == OcrBasis.PER_SERVING) servingLabel.trim() else selected.servingLabel,
+            values = values, conversions = conversions
+        ) else null
     }
 }
 

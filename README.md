@@ -1,6 +1,14 @@
-# Daily Cut Report 0.19.0
+# Daily Cut Report 0.19.1
 
-## New in 0.19.0 — Editable nutrition review
+## New in 0.19.1 — Activity sample and photo review
+
+- Settings → **Health Connect** → **Collect 28-day sample** reads the last 28 **completed** local dates on demand. Grant optional recorded intensity before collecting if available. Check coverage, then use **Backup & restore → Export full backup**. The encrypted file includes the latest sample; daily and weekly clipboard reports do not. No calorie estimate, planner, or goal uses the sample.
+- [Activity sample format and calibration notes](docs/activity-sample.md) distinguish moderate/vigorous records from step cadence and five-minute movement summaries. No heart rate, GPS, routes or raw activity streams are saved. Removing a sample affects only this local copy and future exports.
+- Review all eight nutrient fields next to a zoomable label photo, even if recognition missed fields or failed. Switch between photos, the prepared crop and the original. Corrections stay with the selected basis. Source rows and conversions are available before confirmation.
+- Toggle favorites directly from Foods, including search results. Expiring one-time meals still require conversion to a permanent food first.
+- Version code **44**. Room **10**, backup **8** (optional versioned activity sample), browser storage **dcr_v9**. No extra required permissions. The optional Health Connect intensity permission is separate from ordinary activity access.
+
+## Previous: 0.19.0 — Editable nutrition review
 
 - Correct values in the existing OCR review rows. Edits are local to the selected column; empty fields preserve existing values and zero is explicit. Source text stays visible. Only **Use selected values** transfers corrections to the product draft.
 - Support reversed column order, grouped thousands and compact per-100-g headers. Bounds such as `<0.5 g` require review. Show scaling to the configured serving amount; never infer density. Warn before saving nutrition changes that affect linked entries.
@@ -147,6 +155,8 @@ cd /mnt/d/Apps/DailyCutReport
 The wrapper uses `/mnt/d/Apps/AndroidLinuxToolchain` for Java 17, Linux build-tools 35, and the shared Gradle cache.
 
 The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`, uses the existing stable debug signing identity, and installs as `com.littleone.dailycutreport.debug` so it can coexist with a release build.
+
+For synthetic screenshot tests on a shared device, build both APKs with `-PdcrIsolatedTests=true assembleDebug assembleDebugAndroidTest`. This uses the separate `.qa` app and `.qa.test` runner, without replacing the normal debug app. Use a clean test install with no Health Connect access. In that package, `captureReleaseMedia=true` writes app-only captures under the QA app’s external `files/release-media` rather than the photo gallery.
 
 Release builds use R8 and resource shrinking. Signing values are supplied only through `DCR_RELEASE_*` environment variables. Build the universal APK normally, or the smaller modern-phone build with:
 

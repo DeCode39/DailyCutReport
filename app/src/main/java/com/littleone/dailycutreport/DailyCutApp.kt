@@ -776,11 +776,11 @@ internal fun OcrCaptureScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val capturedFiles = remember { mutableListOf<File>() }
+    val capturedFiles = remember { mutableMapOf<Uri, File>() }
+    var viewingImages by remember { mutableStateOf(false) }
     var pendingFile by remember { mutableStateOf<File?>(null) }
     var pendingUri by remember { mutableStateOf<Uri?>(null) }
     var cropSource by remember { mutableStateOf<Uri?>(null) }
-    var cropSourceFile by remember { mutableStateOf<File?>(null) }
     var cropRegion by remember { mutableStateOf(CropRegion()) }
     var cropRotation by remember { mutableStateOf(0) }
     var cropPreview by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
@@ -789,9 +789,8 @@ internal fun OcrCaptureScreen(
         val file = pendingFile
         val uri = pendingUri
         if (success && file != null && uri != null) {
-            capturedFiles += file
+            capturedFiles[uri] = file
             cropSource = uri
-            cropSourceFile = file
             cropRegion = CropRegion()
             cropRotation = 0
         } else file?.delete()
@@ -801,7 +800,6 @@ internal fun OcrCaptureScreen(
     val openImage = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let {
             cropSource = it
-            cropSourceFile = null
             cropRegion = CropRegion()
             cropRotation = 0
         }
@@ -812,7 +810,8 @@ internal fun OcrCaptureScreen(
     }
     DisposableEffect(Unit) {
         onDispose {
-            capturedFiles.forEach(File::delete)
+            pendingFile?.delete()
+            capturedFiles.values.forEach(File::delete)
             viewModel.reset()
         }
     }
@@ -831,22 +830,29 @@ internal fun OcrCaptureScreen(
             onCropChange = { cropRegion = it.normalized() },
             onRotate = { cropRotation = (cropRotation + 90) % 360 },
             onCancel = {
-                cropSourceFile?.let { file -> capturedFiles.remove(file); file.delete() }
+                capturedFiles.remove(source)?.delete()
                 cropSource = null
-                cropSourceFile = null
                 cropPreview = null
             },
             onPrepare = {
                 scope.launch {
                     if (viewModel.prepareImage(source, cropRegion, cropRotation)) {
-                        cropSourceFile?.let { file -> capturedFiles.remove(file); file.delete() }
+                        // Keep the original available for comparison until review ends.
                         cropSource = null
-                        cropSourceFile = null
                         cropPreview = null
                     }
                 }
             }
         )
+        return
+    }
+
+    val review = state.review
+    if (!viewingImages && !state.processing && review != null && state.images.isNotEmpty()) {
+        BackHandler { viewingImages = true }
+        OcrReviewScreen(review, viewModel::updateReview, onUse, { viewingImages = true }, productDraft) {
+            OcrReviewPhoto(state.images, viewModel::preview)
+        }
         return
     }
 
@@ -883,7 +889,10 @@ internal fun OcrCaptureScreen(
                 Column(Modifier.fillMaxWidth()) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Label crop ${index + 1}")
-                        TextButton(onClick = { viewModel.removeImage(image) }) { Text("Remove") }
+                        TextButton(onClick = {
+                            viewModel.removeImage(image)
+                            capturedFiles.remove(image.sourceUri)?.delete()
+                        }) { Text("Remove") }
                     }
                     image.quality.warnings.forEach { warning ->
                         Text(warning, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -917,101 +926,15 @@ internal fun OcrCaptureScreen(
             Button(
                 enabled = state.images.isNotEmpty() && !state.processing,
                 modifier = Modifier.fillMaxWidth(),
-                onClick = viewModel::extract
+                onClick = { viewingImages = false; viewModel.extract() }
             ) { Text(if (state.processing) "Reading labels…" else "Extract nutrition") }
             state.message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
-        state.review?.let { form ->
-            item { OcrReviewFields(form, viewModel::updateReview, onUse, productDraft) }
+        if (review != null) item {
+            OutlinedButton(onClick = { viewingImages = false }, enabled = !state.processing,
+                modifier = Modifier.fillMaxWidth()) { Text("Return to review") }
         }
         item { OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth()) { Text("Cancel") } }
-    }
-}
-
-@Composable
-internal fun OcrReviewFields(
-    form: OcrReviewForm,
-    onChange: (OcrReviewForm) -> Unit,
-    onUse: (OcrNutritionDraft) -> Unit,
-    productDraft: ProductEditorDraft? = null
-) {
-    val review = form.review
-    val adjustment = remember(form, productDraft) {
-        runCatching { form.draft?.let { productDraft?.adjustOcrBasis(it) ?: it } }
-    }
-    val focus = rememberFormFocusCoordinator(*review.proposals.map { FormImeSpec(it.field.name) }.toTypedArray())
-    Column(Modifier.fillMaxWidth()) {
-        Text("Review extracted values", style = MaterialTheme.typography.titleLarge)
-        Text("Choose a column and edit values as needed. Clear a field to skip it.")
-        review.availableBases.forEach { basis ->
-            val choose = { onChange(form.copy(basis = basis)) }
-            if (form.basis == basis) Button(onClick = choose, modifier = Modifier.fillMaxWidth()) {
-                Text(basis.label)
-            } else OutlinedButton(onClick = choose, modifier = Modifier.fillMaxWidth()) {
-                Text(basis.label)
-            }
-        }
-        review.proposals.forEach { proposal ->
-            val field = proposal.field
-            val options = proposal.alternatives[form.basis].orEmpty()
-            val selectedId = form.selections[OcrSelectionKey(field, form.basis)]
-            val invalid = field in form.invalidFields
-            Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(field.label, Modifier.weight(1f))
-                OutlinedTextField(
-                    value = form.text(field),
-                    onValueChange = { onChange(form.edit(field, it)) },
-                    modifier = Modifier.weight(1f).formImeField(field.name, focus)
-                        .semantics { contentDescription = "${field.label} (${field.storageUnit})" },
-                    suffix = { Text(field.storageUnit) },
-                    singleLine = true,
-                    isError = invalid,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = focus.action(field.name)),
-                    keyboardActions = focus.actions(field.name)
-                )
-            }
-            if (invalid) Text("Enter a number of 0 or more, or clear the field.",
-                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            if (options.size <= 1) {
-                (options.firstOrNull() ?: proposal.candidates[form.basis])?.let {
-                    val conversion = if (it.converted) " (converted)" else ""
-                    Text("${it.engine.label}$conversion: ${it.sourceText}", style = MaterialTheme.typography.bodySmall)
-                }
-            } else {
-                options.forEach { candidate ->
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(
-                            selected = selectedId == candidate.candidateId,
-                            onClick = { onChange(form.select(field, candidate.candidateId)) }
-                        )
-                        Column(Modifier.weight(1f)) {
-                            Text("${candidate.value.toReviewInput()} ${candidate.unit} · ${candidate.engine.label}")
-                            Text(candidate.sourceText, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(
-                        selected = form.text(field).isBlank(),
-                        onClick = { onChange(form.select(field, null)) }
-                    )
-                    Text("Leave blank")
-                }
-            }
-        }
-        review.warnings.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
-        adjustment.exceptionOrNull()?.let { Text(it.message.orEmpty(), color = MaterialTheme.colorScheme.error) }
-        adjustment.getOrNull()?.takeIf { it !== form.draft }?.let { scaled ->
-            val calories = scaled.values[OcrField.CALORIES]?.let { " · ${formatDecimal(it)} kcal" }.orEmpty()
-            val size = productDraft?.quantityMode?.measureUnit?.let { "${productDraft.measurePerServing} ${it.shortLabel}" }
-                ?: scaled.servingLabel
-            Text("Values will be scaled to $size$calories", color = MaterialTheme.colorScheme.primary)
-        }
-        Button(
-            modifier = Modifier.fillMaxWidth(),
-            enabled = adjustment.getOrNull()?.values?.isNotEmpty() == true,
-            onClick = { form.draft?.let(onUse) }
-        ) { Text("Use selected values") }
     }
 }
 
@@ -1566,6 +1489,7 @@ internal fun SettingsScreen(
                     Text("Exports all manual recordings and their deletions. Imported weights stay read-only.", style = MaterialTheme.typography.bodySmall)
                     state.weightSyncStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                     state.healthHistoryStatus?.let { Text("28-day history: $it", style = MaterialTheme.typography.bodySmall) }
+                    ActivitySampleSection(viewModel, state)
                 }
             }
             SettingsPage.PRODUCT_JSON -> item {
@@ -1584,6 +1508,11 @@ internal fun SettingsScreen(
             SettingsPage.BACKUP -> item {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("System cloud backup is disabled. Export a password-protected file for device migration.")
+                    val sample by viewModel.activitySample.collectAsStateWithLifecycle()
+                    sample?.let {
+                        Text("Includes your activity sample: ${it.days.first().date} to ${it.days.last().date}.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
                     Button(
                         onClick = { createBackup.launch("DailyCutReport_${LocalDate.now()}.dcrbackup") },
                         modifier = Modifier.fillMaxWidth()
@@ -2491,6 +2420,6 @@ internal fun QuantityInputFields(
 private fun String.numberOrNull(): Double? = parseEntryNumber(this)
 private fun String.number(): Double = numberOrNull() ?: 0.0
 private fun Double.toInput(): String = toEntryText()
-private fun Double.toReviewInput(): String = toDisplay()
+
 internal fun Double.toDisplay(): String = formatDecimal(this)
 private fun parseExtras(productId: String, value: String): List<ProductExtraNutrientEntity> = parseProductExtras(productId, value)

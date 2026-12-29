@@ -146,5 +146,44 @@
     const strictPlans=beam.filter(x=>x.items.length&&complete(x)).sort((a,b)=>compareTuple(strictRank(a),strictRank(b))).slice(0,3).map(x=>toPlan(x));
     return strictPlans.length?result(strictPlans,null):fallbackResult('No complete strict plan fits the current values and limits.');
   }
-  return{parseNumber,nutritionReview,productUsage,deleteProduct,temporaryMeals,internalBurnPreview,KEY,OLD_KEY,number,optional,localDate,goalsForDate,empty,migrate,save,seed,totals,report,dailyBurnForecast,dailyReportJson,upsertProduct,updatePlannerSettings,findBarcode,quantitySpec,convertQuantity,quantityLabel,addLog,addBulkPurchase,allocateBulkTotal,updateLog,deleteLog,spending,recentProducts,favoriteProducts,effectiveCalories,plan,defaultSettings,format,formatCalories,healthDashboard,uuid,catalog};
+  // Android-only capture. Keep the optional summary through offline browser restores.
+  function validateActivitySample(sample) {
+    const check=ok=>{if(!ok)throw new Error('Invalid activity sample.');};
+    const whole=n=>Number.isSafeInteger(n)&&n>=0;
+    const value=n=>Number.isFinite(n)&&n>=0;
+    const statuses=['RECORDED','NO_RECORDS','UNSUPPORTED','NOT_GRANTED','READ_FAILED'];
+    check(sample?.version===1&&whole(sample.collectedAt)&&sample.collectedAt>0&&typeof sample.zone==='string'&&sample.zone);
+    check(Array.isArray(sample.days)&&sample.days.length===28);
+    const dateParts=new Intl.DateTimeFormat('en-CA',{timeZone:sample.zone,year:'numeric',month:'2-digit',day:'2-digit'})
+      .formatToParts(new Date(sample.collectedAt));
+    const parts=Object.fromEntries(dateParts.map(({type,value})=>[type,value]));
+    const today=Date.UTC(+parts.year,+parts.month-1,+parts.day);
+    for(const [i,d] of sample.days.entries()) {
+      check(d?.date===new Date(today-(28-i)*86400000).toISOString().slice(0,10));
+      check(whole(d.daySeconds)&&d.daySeconds>0&&d.daySeconds<=172800);
+      check(d.steps===null||whole(d.steps));
+      for(const field of ['distanceKm','providerActiveKcal','providerTotalKcal'])check(d[field]===null||value(d[field]));
+      const {intensity:t,exercise:e,stepWindows:w,cadence:c}=d;
+      if(t!==null) {
+        const intervals=[t.moderateMs,t.vigorousMs,t.conflictingMs];
+        const total=intervals.reduce((n,x)=>n+x,0);
+        check(intervals.every(whole)&&total>0&&total<=d.daySeconds*1000);
+      }
+      if(e!==null) {
+        check(whole(e.durationMs)&&e.durationMs>0&&e.durationMs<=d.daySeconds*1000&&whole(e.overlapMs)&&e.overlapMs<=e.durationMs);
+        check(e.msByType&&!Array.isArray(e.msByType)&&Object.keys(e.msByType).length<=256);
+        check(Object.entries(e.msByType).every(([type,ms])=>String(+type)===type&&whole(+type)&&whole(ms)&&ms>0&&ms<=e.durationMs));
+        check(Object.values(e.msByType).reduce((n,x)=>n+x,0)>=e.durationMs);
+      }
+      if(c!==null)check(whole(c.samples)&&c.samples>0&&value(c.meanSpm)&&value(c.peakSpm)&&c.meanSpm<=c.peakSpm+1e-8);
+      if(w!==null)check(whole(w.recorded)&&w.recorded>0&&w.recorded<=Math.ceil(d.daySeconds/300)&&whole(w.moving)&&
+        w.moving<=w.recorded&&whole(w.peakStepsIn5Min)&&(w.peakStepsIn5Min>0)===(w.moving>0));
+    }
+    for(const key of ['intensity','cadence','stepWindows']) {
+      const status=sample[key+'Status'];
+      check(statuses.includes(status)&&(status==='RECORDED')===sample.days.some(d=>d[key]!==null));
+    }
+    return sample;
+  }
+  return{validateActivitySample,parseNumber,nutritionReview,productUsage,deleteProduct,temporaryMeals,internalBurnPreview,KEY,OLD_KEY,number,optional,localDate,goalsForDate,empty,migrate,save,seed,totals,report,dailyBurnForecast,dailyReportJson,upsertProduct,updatePlannerSettings,findBarcode,quantitySpec,convertQuantity,quantityLabel,addLog,addBulkPurchase,allocateBulkTotal,updateLog,deleteLog,spending,recentProducts,favoriteProducts,effectiveCalories,plan,defaultSettings,format,formatCalories,healthDashboard,uuid,catalog};
 });

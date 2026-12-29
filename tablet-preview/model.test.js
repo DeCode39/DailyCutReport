@@ -3,6 +3,21 @@ require('./release017.test.js');
 require('./release0171.test.js');
 require('./report-copy.test.js');
 const Backup=require('./backup.js');
+test('activity summaries survive browser storage without treating missing intensity as zero',()=>{
+  const sample={version:1,zone:'Asia/Taipei',collectedAt:Date.parse('2026-12-28T18:00:00Z'),
+    intensityStatus:'RECORDED',cadenceStatus:'NO_RECORDS',stepWindowsStatus:'READ_FAILED',
+    days:Array.from({length:28},(_,i)=>({date:'2026-12-'+String(i+1).padStart(2,'0'),daySeconds:86400,steps:0,
+      distanceKm:null,providerActiveKcal:null,providerTotalKcal:null,exercise:null,cadence:null,stepWindows:null,
+      intensity:i===27?{moderateMs:60000,vigorousMs:0,conflictingMs:0}:null}))};
+  const state=M.empty('2026-12-29'),store=storage({});
+  state.activitySample=M.validateActivitySample(sample);
+  M.save(store,state);
+  assert.deepEqual(M.migrate(store).activitySample,sample);
+  assert.throws(()=>M.validateActivitySample({...sample,intensityStatus:'NOT_GRANTED'}));
+  assert.throws(()=>M.validateActivitySample({...sample,days:sample.days.slice(1)}));
+  sample.days[27].intensity.moderateMs=-1;
+  assert.throws(()=>M.validateActivitySample(sample));
+});
 test('v8 migration preserves the shared body profile and food history',()=>{
   const old=M.empty('2026-09-23');old.version=8;old.goalAssistant={version:1,profile:{age:30}};
   const migrated=M.migrate(storage({dcr_v8:JSON.stringify(old)}),new Date('2026-09-23T12:00:00'));

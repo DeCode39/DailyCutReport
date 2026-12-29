@@ -84,13 +84,17 @@ data class LoggedQuantity(
     }
 
     fun displayParts(): List<String> {
-        val primary = "${enteredAmount.toDisplay()} ${enteredUnit.shortLabel}"
+        fun display(amount: Double, unit: QuantityUnit): String {
+            val label = if (unit == QuantityUnit.SERVINGS && amount == 1.0) "serving" else unit.shortLabel
+            return "${amount.toDisplay()} $label"
+        }
+        val primary = display(enteredAmount, enteredUnit)
         val secondaryUnit = when (enteredUnit) {
             QuantityUnit.SERVINGS -> spec.measureUnit
             else -> QuantityUnit.SERVINGS.takeIf { spec.servingAvailable }
         }
         val secondary = secondaryUnit?.let { unit ->
-            spec.amountFor(servings, unit)?.let { "${it.toDisplay()} ${unit.shortLabel}" }
+            spec.amountFor(servings, unit)?.let { display(it, unit) }
         }
         return listOfNotNull(primary, secondary?.takeUnless { it == primary })
     }

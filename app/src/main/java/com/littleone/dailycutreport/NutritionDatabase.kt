@@ -852,12 +852,15 @@ interface NutritionDao {
         weights: List<WeightEntryEntity> = emptyList(),
         walking: List<WalkingSessionSampleEntity> = emptyList(),
         goalAssistant: String? = null,
-        deletedProductIds: List<String> = emptyList()
+        deletedProductIds: List<String> = emptyList(),
+        activitySample: String? = null
     ) {
         clearDailyExtras(); clearFoodLogs(); clearDailyReports(); clearProductExtras(); clearProducts(); clearUserGoals()
         clearWeightEntries(); clearWalkingSamples(); clearHealthProfile()
         clearBurnComparisonCaches()
         clearActivityCoverage()
+        deleteMetadata(ActivitySample.KEY)
+        if (activitySample != null) upsertMetadata(AppMetadataEntity(ActivitySample.KEY, activitySample))
         deleteMetadata("completed_day_burn_checked_v1")
         clearDeletedProductIds()
         deletedProductIds.forEach { upsertMetadata(AppMetadataEntity("deleted_product:$it", "deleted")) }

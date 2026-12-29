@@ -4,6 +4,10 @@ import android.graphics.Bitmap
 import android.content.ContentValues
 import android.provider.MediaStore
 import android.os.SystemClock
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.junit4.ComposeTestRule
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.SemanticsMatcher
@@ -24,10 +28,17 @@ import java.time.LocalDate
 import java.time.LocalTime
 
 @android.annotation.TargetApi(29)
-internal fun captureSyntheticReleaseMedia(name: String) {
+internal fun ComposeTestRule.captureSyntheticReleaseMedia(name: String) {
     if (InstrumentationRegistry.getArguments().getString("captureReleaseMedia") != "true") return
     val context = InstrumentationRegistry.getInstrumentation().targetContext
     SystemClock.sleep(700)
+    if (context.packageName.endsWith(".qa")) {
+        // Dedicated USB test install: capture just the app, and never write into the user's gallery.
+        val root = requireNotNull(context.getExternalFilesDir("release-media"))
+        val bitmap = onRoot().captureToImage().asAndroidBitmap()
+        java.io.File(root, "$name.png").outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        return
+    }
     val bitmap = requireNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
     // UTP can uninstall the test app before the host pulls artifacts. MediaStore output
     // survives that cleanup; app-private external files do not.
@@ -43,7 +54,7 @@ internal fun captureSyntheticReleaseMedia(name: String) {
     bitmap.recycle()
 }
 
-/** CI-only synthetic demo data; never reads a user's device or copies old release images. */
+/** Synthetic demo data for clean emulator runs or the isolated QA app. */
 class ReleaseScreenshotsTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
@@ -82,7 +93,7 @@ class ReleaseScreenshotsTest {
         }
         fun capture(name: String) {
             compose.waitForIdle()
-            captureSyntheticReleaseMedia(name)
+            compose.captureSyntheticReleaseMedia(name)
         }
         for (tab in listOf("Today", "Foods", "Health", "Settings")) {
             compose.onNode(hasText(tab) and hasClickAction() and
