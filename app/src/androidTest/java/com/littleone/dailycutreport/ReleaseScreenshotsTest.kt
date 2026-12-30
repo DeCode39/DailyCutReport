@@ -5,6 +5,8 @@ import android.content.ContentValues
 import android.provider.MediaStore
 import android.os.SystemClock
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -35,8 +37,16 @@ internal fun ComposeTestRule.captureSyntheticReleaseMedia(name: String) {
     if (context.packageName.endsWith(".qa")) {
         // Dedicated USB test install: capture just the app, and never write into the user's gallery.
         val root = requireNotNull(context.getExternalFilesDir("release-media"))
-        val bitmap = onRoot().captureToImage().asAndroidBitmap()
+        // A dialog's root is above its dialog semantics. Capture the actual dialog node
+        // so Compose selects its window instead of the activity underneath.
+        val target = when {
+            onAllNodes(isDialog()).fetchSemanticsNodes().size == 1 -> onNode(isDialog())
+            onAllNodes(isRoot()).fetchSemanticsNodes().size == 1 -> onRoot()
+            else -> return // Multi-window surfaces without dialog semantics: emulator capture only.
+        }
+        val bitmap = target.captureToImage().asAndroidBitmap()
         java.io.File(root, "$name.png").outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        bitmap.recycle()
         return
     }
     val bitmap = requireNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
@@ -76,7 +86,7 @@ class ReleaseScreenshotsTest {
                 sodiumMg = 600.0, purchasePriceMicros = 80000000)
             repository.saveProduct(food, emptyList())
             repository.addProduct(today, ProductWithExtras(food), 1.0)
-            repository.addManualWeight(today, LocalTime.of(8, 0), 75.0)
+            repository.addManualWeight(today, minOf(LocalTime.of(8, 0), LocalTime.now()), 75.0)
             val temporary = food.copy(productId = "release-demo-temporary", name = "One-time cafe lunch",
                 expiresAtEpochMs = System.currentTimeMillis() + TEMPORARY_MEAL_LIFETIME_MS,
                 includeInPlanner = false)

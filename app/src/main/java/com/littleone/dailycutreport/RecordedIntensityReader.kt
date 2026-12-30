@@ -61,7 +61,8 @@ internal object RecordedIntensityReader {
                     ActivityIntensityRecord.ACTIVITY_INTENSITY_TYPE_VIGOROUS -> 1
                     else -> continue
                 }
-                result.add(SampleInterval(record.startTime.toEpochMilli(), record.endTime.toEpochMilli(), type))
+                result.add(SampleInterval(record.startTime.toEpochMilli(), record.endTime.toEpochMilli(),
+                    type, record.metadata.dataOrigin.packageName))
             }
             next = page.nextPageToken.takeUnless { it == -1L }
             check(next == null || tokens.add(next)) { "Repeated activity page." }

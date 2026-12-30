@@ -14,10 +14,14 @@ const val EXTRA_OPEN_SCANNER = "com.littleone.dailycutreport.OPEN_SCANNER"
 
 class MainActivity : ComponentActivity() {
     private val scannerLaunchRequests = mutableStateOf(0)
+    private val reminders get() = (application as DailyCutApplication).container.reminders
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         applySystemBars()
-        if (intent?.getBooleanExtra(EXTRA_OPEN_SCANNER, false) == true) scannerLaunchRequests.value += 1
+        if (intent?.getBooleanExtra(EXTRA_OPEN_SCANNER, false) == true) {
+            reminders.externalReturn()
+            scannerLaunchRequests.value += 1
+        }
         val container = (application as DailyCutApplication).container
         val repository = container.repository
         val dateViewModel = ViewModelProvider(this, AppViewModelFactory(repository, ocr = container.nutritionLabelOcr))[ReportDateViewModel::class.java]
@@ -36,7 +40,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             DailyCutApp(
                 dateViewModel, todayViewModel, foodsViewModel, healthViewModel,
-                settingsViewModel, plannerSettingsViewModel, ocrViewModel, scannerLaunchRequests
+                settingsViewModel, plannerSettingsViewModel, ocrViewModel, scannerLaunchRequests, reminders
             )
         }
     }
@@ -44,7 +48,26 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (intent.getBooleanExtra(EXTRA_OPEN_SCANNER, false)) scannerLaunchRequests.value += 1
+        if (intent.getBooleanExtra(EXTRA_OPEN_SCANNER, false)) {
+            reminders.externalReturn()
+            scannerLaunchRequests.value += 1
+        }
+    }
+
+    override fun onPostResume() {
+        super.onPostResume()
+        reminders.onResume()
+    }
+
+    @Deprecated("Delegates all activity results to ComponentActivity")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        reminders.externalReturn()
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        reminders.onInteraction()
     }
 
     private fun applySystemBars() {

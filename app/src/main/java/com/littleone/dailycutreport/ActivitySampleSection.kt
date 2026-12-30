@@ -25,7 +25,7 @@ internal fun ActivitySampleSection(viewModel: SettingsViewModel, state: Settings
 
     HorizontalDivider()
     Text("Activity sample", style = MaterialTheme.typography.titleLarge)
-    Text("Collect the last 28 completed days for comparison. Includes movement, exercise and available intensity summaries in your encrypted backup. Does not change calorie targets or burn estimates.",
+    Text("Collect the last 28 completed days for comparison. Includes movement, exercise, available intensity and the package names of contributing apps in your encrypted backup. Does not change calorie targets or burn estimates.",
         style = MaterialTheme.typography.bodySmall)
     when {
         !supportsActivityIntensity() -> Text("Recorded intensity is unavailable on this Android version.")
@@ -63,6 +63,28 @@ internal fun ActivitySampleSection(viewModel: SettingsViewModel, state: Settings
             val intensity = requireNotNull(day.intensity)
             Text("${day.date}: ${formatDecimal(intensity.moderateMs / 60000.0)} min moderate · " +
                 "${formatDecimal(intensity.vigorousMs / 60000.0)} min vigorous", style = MaterialTheme.typography.bodySmall)
+        }
+        var showSources by remember(saved) { mutableStateOf(false) }
+        TextButton(onClick = { showSources = !showSources }) {
+            Text(if (showSources) "Hide source apps" else "Show source apps")
+        }
+        if (showSources) {
+            if (days.none { it.sources.isNotEmpty() }) {
+                Text("No source apps reported. Older samples need to be collected again.")
+            } else {
+                Text("Daily totals combine several metrics. Missing source information does not mean zero activity.",
+                    style = MaterialTheme.typography.bodySmall)
+                for ((key, label) in listOf("dailyTotals" to "Daily totals", "steps" to "Step windows",
+                    "exercise" to "Exercise", "cadence" to "Cadence", "intensity" to "Intensity")) {
+                    val packages = days.flatMap { it.sources[key].orEmpty() }.toSortedSet()
+                    if (packages.isNotEmpty()) Text(label, style = MaterialTheme.typography.titleSmall)
+                    for (name in packages) {
+                        val dates = days.filter { name in it.sources[key].orEmpty() }
+                        Text("$name · ${dates.size}/28 days · last ${dates.last().date}",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
         }
         if (granted && saved.intensity == SampleStatus.NOT_GRANTED) Text("Replace the sample to include intensity.")
         Text("Export via Settings → Backup & restore. Only the latest sample is kept here.",

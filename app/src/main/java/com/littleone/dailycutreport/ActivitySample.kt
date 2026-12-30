@@ -56,7 +56,8 @@ data class ActivitySampleDay(
     val exercise: ExerciseSummary?,
     val intensity: RecordedIntensity?,
     val cadence: StepCadence?,
-    val stepWindows: StepWindows?
+    val stepWindows: StepWindows?,
+    val sources: Map<String, List<String>> = emptyMap()
 ) {
     val hasObservations get() = steps != null || distanceKm != null || providerActiveKcal != null ||
         providerTotalKcal != null || exercise != null || intensity != null || cadence != null || stepWindows != null
@@ -64,6 +65,17 @@ data class ActivitySampleDay(
     internal fun validate(zone: ZoneId) {
         val seconds = Duration.between(date.atStartOfDay(zone), date.plusDays(1).atStartOfDay(zone)).seconds
         require(daySeconds == seconds && seconds > 0)
+        for ((key, packages) in sources) {
+            require(when (key) {
+                "dailyTotals" -> steps != null || distanceKm != null || providerActiveKcal != null || providerTotalKcal != null
+                "steps" -> stepWindows != null
+                "exercise" -> exercise != null
+                "intensity" -> intensity != null
+                "cadence" -> cadence != null
+                else -> false
+            })
+            require(packages.size in 1..64 && packages == sourcePackages(packages))
+        }
         val length = seconds * 1000
         require(steps == null || steps >= 0)
         require(listOfNotNull(distanceKm, providerActiveKcal, providerTotalKcal).all { it.isFinite() && it >= 0 })
@@ -88,7 +100,19 @@ data class ActivitySampleDay(
     }
 }
 
-internal data class SampleInterval(val startMs: Long, val endMs: Long, val type: Int)
+internal data class SampleInterval(
+    val startMs: Long, val endMs: Long, val type: Int, val sourcePackage: String? = null
+)
+
+private val packageName = Regex("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)*")
+
+internal fun sourcePackages(names: Iterable<String>): List<String> = names.asSequence()
+    .filter { it.length <= 255 && packageName.matches(it) }.distinct().sorted().take(64).toList()
+
+internal fun intervalSources(start: Long, end: Long, records: List<SampleInterval>): List<String> =
+    sourcePackages(records.mapNotNull { record ->
+        record.sourcePackage?.takeIf { maxOf(record.startMs, start) < minOf(record.endMs, end) }
+    })
 
 /** Split at local midnight. Count duplicate intervals once. Opposed intensity labels
  * are reported separately rather than arbitrarily counting one of the two. */

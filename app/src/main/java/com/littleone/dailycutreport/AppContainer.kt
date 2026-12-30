@@ -20,6 +20,8 @@ class DailyCutApplication : Application() {
         container = DefaultAppContainer(this)
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
+                val ready = kotlinx.coroutines.Job()
+                container.reminders.historyReady = ready
                 applicationScope.launch {
                     val repository = container.repository
                     runCatching {
@@ -30,16 +32,22 @@ class DailyCutApplication : Application() {
                             // Reconcile yesterday if history didn't cover it, then forecast today.
                             repository.refreshOnForeground()
                         }
-                        repository.adaptGoals()
-                        repository.retryPendingNutritionSync()
+                    }.also { ready.complete() }.onSuccess {
+                        runCatching { repository.adaptGoals() }
+                        runCatching { repository.retryPendingNutritionSync() }
                     }
                 }
+            }
+
+            override fun onStop(owner: LifecycleOwner) {
+                container.reminders.onBackground()
             }
         })
     }
 }
 
 interface AppContainer {
+    val reminders: WeighInReminders
     val repository: DailyCutRepository
     val nutritionLabelOcr: NutritionLabelOcr
     val nutritionImagePreprocessor: NutritionImagePreprocessor
@@ -48,6 +56,7 @@ interface AppContainer {
 class DefaultAppContainer(context: Context) : AppContainer {
     private val database = NutritionDatabase.get(context)
     private val dao = database.nutritionDao()
+    override val reminders = WeighInReminders(dao)
     override val nutritionImagePreprocessor: NutritionImagePreprocessor = AndroidNutritionImagePreprocessor(context)
     override val nutritionLabelOcr: NutritionLabelOcr = DefaultNutritionLabelOcr(
         MlKitTextRecognizerEngine(context),

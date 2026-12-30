@@ -90,8 +90,9 @@
       <article id="healthSummary" class="card hero"></article>
       <article class="card"><h2>Weight and expected change</h2><div class="grid">
         <label>Add weight for selected date<input id="manualWeight" inputmode="decimal"></label>
+        <label>Bowel movements since last weigh-in (optional)<input id="movementCount" type="number" min="0" max="999" step="1" placeholder="Not tracked"></label>
       </div><div class="actions"><button id="saveWeight">Save weight</button><button id="removeWeight" class="danger">Remove manual weight</button></div>
-      <p class="muted">Multiple readings are supported and their daily median drives trends. Health Connect import is Android-only. Browser weights stay in dcr_v8 local storage.</p>
+      <p class="muted">Multiple readings are supported and their daily median drives trends. Health Connect import is Android-only. Browser weights stay in dcr_v9 local storage. Reminders are Android-only.</p>
       <div id="weightProjection"></div></article>
       <article id="walkingGuidance" class="card"></article>
       <article class="card"><h2>28-day trend</h2><canvas id="healthChart" width="900" height="280"></canvas><p class="muted">Deficit/surplus and smoothed weight use separate scales. Estimates are for planning, not medical predictions.</p></article>
@@ -160,7 +161,7 @@
       <div id="settings-privacy" class="settings-page hidden">
         <button class="settings-back" data-settings-back>← Settings</button>
         <article class="card"><h2>Strictly offline</h2><p>This preview has no external assets, makes no network requests, and blocks connections with Content Security Policy.</p></article>
-        <article class="card"><h2>Local data</h2><p>Versioned <code>dcr_v8</code> data is stored in this browser only.</p><button id="clearData" class="danger">Clear preview data</button></article>
+        <article class="card"><h2>Local data</h2><p>Versioned <code>dcr_v9</code> data is stored in this browser only.</p><button id="clearData" class="danger">Clear preview data</button></article>
       </div>
 
       <div id="settings-about" class="settings-page hidden">

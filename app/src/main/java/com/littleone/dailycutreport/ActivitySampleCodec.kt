@@ -4,7 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDate
 
-/** Explicit allowlist: never place source records or their metadata in a backup. */
+/** Explicit allowlist: only package names identify sources. No record, device or account IDs. */
 object ActivitySampleCodec {
     fun encode(sample: ActivitySample) = JSONObject().apply {
         put("version", 1)
@@ -19,6 +19,9 @@ object ActivitySampleCodec {
     private fun dayJson(day: ActivitySampleDay) = JSONObject().apply {
         put("date", day.date.toString())
         put("daySeconds", day.daySeconds)
+        if (day.sources.isNotEmpty()) put("sources", JSONObject().apply {
+            day.sources.forEach { (key, packages) -> put(key, JSONArray(packages)) }
+        })
         put("steps", day.steps ?: JSONObject.NULL)
         put("distanceKm", day.distanceKm ?: JSONObject.NULL)
         put("providerActiveKcal", day.providerActiveKcal ?: JSONObject.NULL)
@@ -83,6 +86,14 @@ object ActivitySampleCodec {
             optional("stepWindows") {
                 val obj = getJSONObject("stepWindows")
                 StepWindows(obj.integer("recorded"), obj.integer("moving"), obj.whole("peakStepsIn5Min"))
+            },
+            if (!has("sources")) emptyMap() else getJSONObject("sources").let { sources ->
+                require(sources.length() <= 5)
+                sources.keys().asSequence().associateWith { key ->
+                    val apps = sources.getJSONArray(key)
+                    require(apps.length() in 1..64)
+                    List(apps.length()) { apps.get(it) as String }
+                }
             }
         )
     }

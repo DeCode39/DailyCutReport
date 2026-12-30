@@ -1229,6 +1229,17 @@ data class SettingsUiState(
 )
 
 class SettingsViewModel(private val repository: DailyCutRepository) : ViewModel() {
+    val weightReminders by lazy {
+        repository.observeWeightReminders().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+    }
+
+    fun setWeightReminders(enabled: Boolean) {
+        viewModelScope.launch {
+            runCatching { repository.setWeightReminders(enabled) }
+                .onFailure { _uiState.value = _uiState.value.copy(message = "Could not save reminder preference.") }
+        }
+    }
+
     val activitySample by lazy {
         repository.observeActivitySample().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     }
@@ -1522,18 +1533,15 @@ class HealthViewModel(
         }
     }
 
-    fun saveManualWeight(displayValue: Double, time: java.time.LocalTime) {
-        val dashboard = uiState.value.dashboard ?: return
-        viewModelScope.launch {
-            runCatching {
-                repository.addManualWeight(
-                    dashboard.selectedDate,
-                    time,
-                    dashboard.profile.weightUnit.toKg(displayValue)
-                )
-            }.onSuccess { message.value = "Weight saved." }
-                .onFailure { message.value = it.message ?: "Could not save weight." }
-        }
+    val weightProfile by lazy {
+        repository.observeHealthProfile().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    }
+
+    suspend fun weightContext(date: LocalDate, at: Long, entryId: String? = null) =
+        repository.weightContext(date, at, entryId)
+
+    suspend fun saveManualWeight(date: LocalDate, time: java.time.LocalTime, kg: Double, note: WeighInNote?) {
+        repository.addManualWeight(date, time, kg, note)
     }
 
     fun deleteManualWeight(entryId: String) {

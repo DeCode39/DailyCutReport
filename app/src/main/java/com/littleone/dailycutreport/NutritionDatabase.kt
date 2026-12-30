@@ -315,6 +315,45 @@ interface NutritionDao {
     @Query("SELECT * FROM weight_entries WHERE date BETWEEN :startDate AND :endDate")
     suspend fun weightsBetween(startDate: String, endDate: String): List<WeightEntryEntity>
     @Query("SELECT * FROM weight_entries ORDER BY recordedAtEpochMs") suspend fun allWeightEntries(): List<WeightEntryEntity>
+    @Query("SELECT * FROM weight_entries ORDER BY recordedAtEpochMs DESC, entryId DESC LIMIT 1")
+    fun observeLatestWeight(): Flow<WeightEntryEntity?>
+    @Query("SELECT * FROM weight_entries WHERE recordedAtEpochMs < :at ORDER BY recordedAtEpochMs DESC, entryId DESC LIMIT 1")
+    suspend fun previousWeight(at: Long): WeightEntryEntity?
+    @Query("SELECT * FROM daily_food_logs WHERE date BETWEEN :first AND :last")
+    suspend fun weighInLogs(first: String, last: String): List<DailyFoodLogEntity>
+    @Query("SELECT * FROM app_metadata WHERE `key` GLOB 'weigh_in_note_v1:*'")
+    suspend fun weighInNotes(): List<AppMetadataEntity>
+    @Query("DELETE FROM app_metadata WHERE `key` GLOB 'weigh_in_note_v1:*'")
+    suspend fun clearWeighInNotes()
+
+    @Transaction
+    suspend fun weightBackupSnapshot(): WeightBackupSnapshot {
+        val entries = allWeightEntries()
+        val notes = weighInNotes().associate {
+            it.key.removePrefix(WEIGH_IN_NOTE) to WeighInNote.decode(org.json.JSONObject(it.value))
+        }
+        return WeightBackupSnapshot(entries, notes, metadata(REMINDER_ENABLED) != "false")
+    }
+
+    @Transaction
+    suspend fun recordManualWeight(entry: WeightEntryEntity, note: WeighInNote?) {
+        require(entry.source == WeightSource.MANUAL.name && entry.entryId.startsWith("manual-"))
+        if (note != null) {
+            require(previousWeight(entry.recordedAtEpochMs)?.recordedAtEpochMs == note.sinceEpochMs) {
+                "The previous recording changed. Reopen weight entry to check the interval."
+            }
+        }
+        upsertWeightEntry(entry)
+        if (note != null) upsertMetadata(AppMetadataEntity(WEIGH_IN_NOTE + entry.entryId, note.json().toString()))
+    }
+
+    @Transaction
+    suspend fun removeManualWeight(entryId: String) {
+        require(entryId.startsWith("manual-"))
+        deleteWeightEntry(entryId)
+        deleteMetadata(WEIGH_IN_NOTE + entryId)
+    }
+
     @Upsert suspend fun upsertWeightEntry(entry: WeightEntryEntity)
     @Upsert suspend fun upsertWeightEntries(entries: List<WeightEntryEntity>)
     @Query("DELETE FROM weight_entries WHERE entryId = :entryId") suspend fun deleteWeightEntry(entryId: String)
@@ -853,12 +892,20 @@ interface NutritionDao {
         walking: List<WalkingSessionSampleEntity> = emptyList(),
         goalAssistant: String? = null,
         deletedProductIds: List<String> = emptyList(),
-        activitySample: String? = null
+        activitySample: String? = null,
+        weighInNotes: Map<String, WeighInNote> = emptyMap(),
+        weightRemindersEnabled: Boolean = true
     ) {
         clearDailyExtras(); clearFoodLogs(); clearDailyReports(); clearProductExtras(); clearProducts(); clearUserGoals()
         clearWeightEntries(); clearWalkingSamples(); clearHealthProfile()
         clearBurnComparisonCaches()
         clearActivityCoverage()
+        deleteMetadata(REMINDER_VISITS)
+        clearWeighInNotes()
+        upsertMetadata(AppMetadataEntity(REMINDER_ENABLED, weightRemindersEnabled.toString()))
+        weighInNotes.forEach { (id, note) ->
+            upsertMetadata(AppMetadataEntity(WEIGH_IN_NOTE + id, note.json().toString()))
+        }
         deleteMetadata(ActivitySample.KEY)
         if (activitySample != null) upsertMetadata(AppMetadataEntity(ActivitySample.KEY, activitySample))
         deleteMetadata("completed_day_burn_checked_v1")

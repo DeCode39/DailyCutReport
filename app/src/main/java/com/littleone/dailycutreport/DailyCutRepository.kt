@@ -104,7 +104,10 @@ interface DailyCutRepository {
     suspend fun syncWeights() {}
     suspend fun weightSyncStatus(): String? = null
     suspend fun updateHealthProfile(profile: HealthProfile)
-    suspend fun addManualWeight(date: LocalDate, time: LocalTime, weightKg: Double)
+    fun observeWeightReminders(): Flow<Boolean> = flowOf(true)
+    suspend fun setWeightReminders(enabled: Boolean) {}
+    suspend fun weightContext(date: LocalDate, at: Long, entryId: String? = null): WeighInHistory
+    suspend fun addManualWeight(date: LocalDate, time: LocalTime, weightKg: Double, note: WeighInNote? = null)
     suspend fun deleteManualWeight(entryId: String)
     suspend fun syncHealthHistory(force: Boolean = false): Result<Unit>
     suspend fun ensureHealthBootstrap(): Result<Unit>
@@ -799,18 +802,40 @@ class DefaultDailyCutRepository(
         dao.upsertHealthProfile(profile.toEntity())
     }
 
-    override suspend fun addManualWeight(date: LocalDate, time: LocalTime, weightKg: Double): Unit = withContext(Dispatchers.IO) {
+    override fun observeWeightReminders(): Flow<Boolean> =
+        dao.observeMetadata(REMINDER_ENABLED).map { it != "false" }.distinctUntilChanged()
+
+    override suspend fun setWeightReminders(enabled: Boolean) {
+        dao.upsertMetadata(AppMetadataEntity(REMINDER_ENABLED, enabled.toString()))
+    }
+
+    override suspend fun weightContext(date: LocalDate, at: Long, entryId: String?): WeighInHistory =
+        withContext(Dispatchers.IO) {
+            val zone = ZoneId.systemDefault()
+            val prior = dao.weightsBetween(date.minusDays(27).toString(), date.toString()).toMutableList()
+            dao.previousWeight(at)?.takeUnless { row -> prior.any { it.entryId == row.entryId } }?.let(prior::add)
+            val first = Instant.ofEpochMilli(at).minusSeconds(86_400).atZone(zone).toLocalDate()
+            val note = entryId?.let { dao.metadata(WEIGH_IN_NOTE + it) }?.let { WeighInNote.decode(org.json.JSONObject(it)) }
+            weighInHistory(date, at, zone, prior.map(WeightEntryEntity::toDomain),
+                dao.weighInLogs(first.toString(), date.toString()),
+                dao.dailyReport(date.minusDays(1).toString()), note)
+        }
+
+    override suspend fun addManualWeight(
+        date: LocalDate, time: LocalTime, weightKg: Double, note: WeighInNote?
+    ): Unit = withContext(Dispatchers.IO) {
         require(weightKg.isFinite() && weightKg in 10.0..1_000.0) { "Enter a valid body weight." }
         val instant = date.atTime(time).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        dao.upsertWeightEntry(
-            WeightEntry("manual-${java.util.UUID.randomUUID()}", date, instant, weightKg, WeightSource.MANUAL).toEntity()
+        require(instant <= System.currentTimeMillis()) { "Weight cannot be recorded in the future." }
+        dao.recordManualWeight(
+            WeightEntry("manual-${java.util.UUID.randomUUID()}", date, instant, weightKg, WeightSource.MANUAL).toEntity(), note
         )
         syncScope.launch { syncWeights() }
     }
 
     override suspend fun deleteManualWeight(entryId: String): Unit = withContext(Dispatchers.IO) {
         require(entryId.startsWith("manual-")) { "Only manual weight entries can be deleted." }
-        dao.deleteWeightEntry(entryId)
+        dao.removeManualWeight(entryId)
         syncScope.launch { syncWeights() }
     }
 

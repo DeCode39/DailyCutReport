@@ -147,6 +147,20 @@
     return strictPlans.length?result(strictPlans,null):fallbackResult('No complete strict plan fits the current values and limits.');
   }
   // Android-only capture. Keep the optional summary through offline browser restores.
+  function validateWeighIn(weight) {
+    const note=weight.weighIn;
+    if(note==null)return undefined;
+    if(weight.source!=='MANUAL'||!Number.isSafeInteger(note.sinceEpochMs)||note.sinceEpochMs<=0||
+       !(note.sinceEpochMs<weight.recordedAtEpochMs)||!Number.isInteger(note.bowelMovements)||
+       note.bowelMovements<0||note.bowelMovements>999)throw new Error('Invalid weigh-in interval.');
+    return {sinceEpochMs:note.sinceEpochMs,bowelMovements:note.bowelMovements};
+  }
+  function weighInContext(state,date,at) {
+    const weights=state.weights.filter(x=>x.recordedAtEpochMs<at&&Number.isFinite(x.kg)&&x.kg>0);
+    const previous=weights.sort((a,b)=>b.recordedAtEpochMs-a.recordedAtEpochMs)[0];
+    const recent=representativeWeights({weights},date).slice(-7);
+    return {previous,reference:median(recent.map(x=>x.kg))};
+  }
   function validateActivitySample(sample) {
     const check=ok=>{if(!ok)throw new Error('Invalid activity sample.');};
     const whole=n=>Number.isSafeInteger(n)&&n>=0;
@@ -164,6 +178,16 @@
       check(d.steps===null||whole(d.steps));
       for(const field of ['distanceKm','providerActiveKcal','providerTotalKcal'])check(d[field]===null||value(d[field]));
       const {intensity:t,exercise:e,stepWindows:w,cadence:c}=d;
+      if(d.sources!==undefined) {
+        check(d.sources&&typeof d.sources==='object'&&!Array.isArray(d.sources));
+        const data={dailyTotals:[d.steps,d.distanceKm,d.providerActiveKcal,d.providerTotalKcal].some(x=>x!==null),
+          intensity:t!==null,exercise:e!==null,steps:w!==null,cadence:c!==null};
+        for(const [key,names] of Object.entries(d.sources)) {
+          check(data[key]===true&&Array.isArray(names)&&names.length>0&&names.length<=64);
+          check(names.every((name,i)=>typeof name==='string'&&name.length<=255&&
+            /^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*$/.test(name)&&(!i||name>names[i-1])));
+        }
+      }
       if(t!==null) {
         const intervals=[t.moderateMs,t.vigorousMs,t.conflictingMs];
         const total=intervals.reduce((n,x)=>n+x,0);
@@ -185,5 +209,5 @@
     }
     return sample;
   }
-  return{validateActivitySample,parseNumber,nutritionReview,productUsage,deleteProduct,temporaryMeals,internalBurnPreview,KEY,OLD_KEY,number,optional,localDate,goalsForDate,empty,migrate,save,seed,totals,report,dailyBurnForecast,dailyReportJson,upsertProduct,updatePlannerSettings,findBarcode,quantitySpec,convertQuantity,quantityLabel,addLog,addBulkPurchase,allocateBulkTotal,updateLog,deleteLog,spending,recentProducts,favoriteProducts,effectiveCalories,plan,defaultSettings,format,formatCalories,healthDashboard,uuid,catalog};
+  return{validateWeighIn,weighInContext,validateActivitySample,parseNumber,nutritionReview,productUsage,deleteProduct,temporaryMeals,internalBurnPreview,KEY,OLD_KEY,number,optional,localDate,goalsForDate,empty,migrate,save,seed,totals,report,dailyBurnForecast,dailyReportJson,upsertProduct,updatePlannerSettings,findBarcode,quantitySpec,convertQuantity,quantityLabel,addLog,addBulkPurchase,allocateBulkTotal,updateLog,deleteLog,spending,recentProducts,favoriteProducts,effectiveCalories,plan,defaultSettings,format,formatCalories,healthDashboard,uuid,catalog};
 });

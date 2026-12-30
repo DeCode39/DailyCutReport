@@ -21,7 +21,8 @@ class ActivitySampleTest {
             if (i != 27) ActivitySampleDay(date, seconds, null, null, null, null, null, null, null, null)
             else ActivitySampleDay(date, seconds, 5000, 3.1, 0.0, null,
                 ExerciseSummary(120000, 0, mapOf(79 to 120000L)), RecordedIntensity(60000, 0, 0),
-                StepCadence(200, 90.5, 113.0), StepWindows(120, 35, 510))
+                StepCadence(200, 90.5, 113.0), StepWindows(120, 35, 510),
+                sources = mapOf("exercise" to listOf("com.test.activity"), "steps" to listOf("com.test.steps")))
         }
         return ActivitySample(today.atTime(2, 30).atZone(zone).toInstant().toEpochMilli(), zone.id,
             SampleStatus.RECORDED, SampleStatus.RECORDED, SampleStatus.RECORDED, days)
@@ -36,6 +37,20 @@ class ActivitySampleTest {
         assertThrows(IllegalArgumentException::class.java) { spring.copy(days = spring.days.drop(1)) }
         assertThrows(IllegalArgumentException::class.java) { spring.copy(days = spring.days.reversed()) }
         assertThrows(IllegalArgumentException::class.java) { spring.copy(intensity = SampleStatus.NOT_GRANTED) }
+    }
+
+    @Test fun packagesAreOptionalDistinctAndBoundToContributingIntervals() {
+        val intervals = listOf(SampleInterval(-1, 3, 1, "com.test.walk"),
+            SampleInterval(1, 4, 1, "com.test.walk"), SampleInterval(4, 6, 1, "org.test.later"),
+            SampleInterval(0, 4, 1, "private text"), SampleInterval(3, 4, 1, "app.test"))
+        assertEquals(listOf("app.test", "com.test.walk"), intervalSources(0, 4, intervals))
+        assertEquals(listOf("org.test.later"), intervalSources(4, 6, intervals))
+        val document = ActivitySampleCodec.encode(fixture())
+        val day = document.getJSONArray("days").getJSONObject(27)
+        day.remove("sources")
+        assertTrue(ActivitySampleCodec.decode(document).days.last().sources.isEmpty())
+        day.put("sources", JSONObject().put("exercise", org.json.JSONArray().put("bad source")))
+        assertThrows(IllegalArgumentException::class.java) { ActivitySampleCodec.decode(document) }
     }
 
     @Test fun duplicateExerciseAndConflictingIntensityAreNotDoubleCounted() {

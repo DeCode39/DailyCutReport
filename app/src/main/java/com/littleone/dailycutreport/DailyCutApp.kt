@@ -5,7 +5,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.testTag
 
 import android.app.DatePickerDialog
-import android.app.TimePickerDialog
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
@@ -116,7 +115,6 @@ import androidx.navigation.compose.rememberNavController
 import kotlinx.coroutines.launch
 import java.io.File
 import java.time.LocalDate
-import java.time.LocalTime
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -1081,54 +1079,17 @@ internal fun HealthScreen(
         }
     }
     if (showWeightEntry && dashboard != null) {
-        WeightEntryDialog(
-            selectedDate = selectedDate,
-            dashboard = dashboard,
+        WeightEntryDialog(selectedDate, dashboard.profile.weightUnit, viewModel,
             onDismiss = { showWeightEntry = false },
-            onSave = {
-                viewModel.saveManualWeight(it.first, it.second)
-                showWeightEntry = false
-            }
-        )
+            onSaved = { showWeightEntry = false; onMessage("Weight saved.") })
     }
     if (showWeightManager && dashboard != null) {
         WeightRecordingsDialog(
-            dashboard,
+            dashboard, viewModel,
             onDismiss = { showWeightManager = false },
             onDelete = viewModel::deleteManualWeight
         )
     }
-}
-
-@Composable
-private fun WeightEntryDialog(
-    selectedDate: LocalDate,
-    dashboard: HealthDashboard,
-    onDismiss: () -> Unit,
-    onSave: (Pair<Double, LocalTime>) -> Unit
-) {
-    val context = LocalContext.current
-    var weightInput by remember(selectedDate, dashboard.profile.weightUnit) { mutableStateOf("") }
-    var time by remember(selectedDate) { mutableStateOf(if (selectedDate == LocalDate.now()) LocalTime.now() else LocalTime.NOON) }
-    val parsed = weightInput.numberOrNull()?.takeIf { it > 0.0 }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Weight for $selectedDate") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                DecimalField("Weight (${dashboard.profile.weightUnit.label})", weightInput) { weightInput = it }
-                OutlinedButton(
-                    onClick = {
-                        TimePickerDialog(context, { _, hour, minute -> time = LocalTime.of(hour, minute) }, time.hour, time.minute, true).show()
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) { Text("Recorded at ${time.format(DateTimeFormatter.ofPattern("HH:mm"))}") }
-                Text("Multiple measurements are combined using the daily median for trends.", style = MaterialTheme.typography.bodySmall)
-            }
-        },
-        confirmButton = { Button(enabled = parsed != null, onClick = { parsed?.let { onSave(it to time) } }) { Text("Save") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
-    )
 }
 
 @Composable
@@ -1227,6 +1188,7 @@ private fun WeightAndProjectionCard(dashboard: HealthDashboard, onManage: () -> 
 @Composable
 private fun WeightRecordingsDialog(
     dashboard: HealthDashboard,
+    viewModel: HealthViewModel,
     onDismiss: () -> Unit,
     onDelete: (String) -> Unit
 ) {
@@ -1252,6 +1214,7 @@ private fun WeightRecordingsDialog(
                             TextButton(onClick = { onDelete(entry.entryId) }) { Text("Delete") }
                         }
                     }
+                    androidx.compose.runtime.key(entry.entryId) { SavedWeightContext(entry, viewModel) }
                 }
             }
         },
@@ -1444,6 +1407,12 @@ internal fun SettingsScreen(
         when (page) {
             null -> Unit
             SettingsPage.GOALS -> item {
+                val reminders by viewModel.weightReminders.collectAsStateWithLifecycle()
+                Column(Modifier.padding(16.dp)) {
+                    ToggleRow("Weigh-in reminders", reminders, onCheckedChange = viewModel::setWeightReminders)
+                    Text("Prompt on the second opening two days after a weigh-in, or the first opening if overdue. In-app only.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
                 GoalsSettingsCard(state.goals, state.healthProfile, viewModel::saveGoalsAndProfile)
             }
             SettingsPage.GOAL_ASSISTANT -> item { GoalAssistantScreen(viewModel) }

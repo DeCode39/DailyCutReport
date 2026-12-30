@@ -1,6 +1,14 @@
-# Daily Cut Report 0.19.1
+# Daily Cut Report 0.19.2
 
-## New in 0.19.1 — Activity sample and photo review
+## New in 0.19.2 — Weigh-in reminders and context
+
+- Android prompts in-app on the second opening two local calendar days after the last manual or imported weight (or two days after first use if there is no weight). If overdue, the first normal opening is enough. Choose **Next opening** or **Tomorrow**, or disable **Weigh-in reminders** under Settings → Goals & budget. No system notification, background alarm or new permission.
+- A change of at least 5% from the median of up to seven recent daily medians in 28 days asks for confirmation. This is a typo check, not an automatic correction. The measurement can still be saved.
+- **View log context** shows approximate timing, calories logged earlier in the day, carbs and sodium over the preceding 24 hours, and available previous-day activity. Backdated food logs with mismatched dates are excluded. An optional bowel-movement count since the previous measurement distinguishes zero from untracked. No new inputs affect the burn or goal algorithms.
+- The opt-in [28-day sample](docs/activity-sample.md) can show which apps supplied activity data, by dataset and last observed date. Recollect to add this information to an older sample.
+- Version code **45**. No schema migration: Room **10**, backup **8**, browser storage **dcr_v9**. Backups optionally include `weightRemindersEnabled` and manual `weightEntries[].weighIn` (`sinceEpochMs`, `bowelMovements`). Visit counts, snoozes and derived context are not exported. Counts aren't written to Health Connect.
+
+## Previous: 0.19.1 — Activity sample and photo review
 
 - Settings → **Health Connect** → **Collect 28-day sample** reads the last 28 **completed** local dates on demand. Grant optional recorded intensity before collecting if available. Check coverage, then use **Backup & restore → Export full backup**. The encrypted file includes the latest sample; daily and weekly clipboard reports do not. No calorie estimate, planner, or goal uses the sample.
 - [Activity sample format and calibration notes](docs/activity-sample.md) distinguish moderate/vigorous records from step cadence and five-minute movement summaries. No heart rate, GPS, routes or raw activity streams are saved. Removing a sample affects only this local copy and future exports.

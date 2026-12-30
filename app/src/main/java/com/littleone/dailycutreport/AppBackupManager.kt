@@ -30,6 +30,7 @@ class EncryptedAppBackupManager(
 ) : AppBackupManager {
     override suspend fun export(uri: Uri, password: CharArray) = withContext(Dispatchers.IO) {
         require(password.size >= MIN_PASSWORD_LENGTH) { "Password must be at least $MIN_PASSWORD_LENGTH characters." }
+        val weightSnapshot = dao.weightBackupSnapshot()
         val payload = BackupJson.encode(
             BackupPayload(
                 products = dao.allProducts(),
@@ -39,7 +40,9 @@ class EncryptedAppBackupManager(
                 dailyExtras = dao.allDailyExtras(),
                 goals = dao.userGoals() ?: UserGoalsEntity(),
                 healthProfile = dao.healthProfile() ?: HealthProfileEntity(),
-                weights = dao.allWeightEntries(),
+                weights = weightSnapshot.entries,
+                weighInNotes = weightSnapshot.notes,
+                weightRemindersEnabled = weightSnapshot.remindersEnabled,
                 walkingSessions = dao.allWalkingSamples(),
                 goalAssistant = dao.metadata(GoalAssistantState.KEY)?.let(GoalAssistantCodec::decode),
                 deletedProductIds = dao.deletedProductIds(),
@@ -85,7 +88,8 @@ class EncryptedAppBackupManager(
             payload.products, payload.productExtras, payload.reports, payload.foodLogs,
             payload.dailyExtras, payload.goals, payload.healthProfile, payload.weights,
             payload.walkingSessions, payload.goalAssistant?.let(GoalAssistantCodec::encode), payload.deletedProductIds,
-            payload.activitySample?.let { ActivitySampleCodec.encode(it).toString() }
+            payload.activitySample?.let { ActivitySampleCodec.encode(it).toString() },
+            payload.weighInNotes, payload.weightRemindersEnabled
         )
     }
 
@@ -107,7 +111,9 @@ data class BackupPayload(
     val walkingSessions: List<WalkingSessionSampleEntity> = emptyList(),
     val goalAssistant: GoalAssistantState? = null,
     val deletedProductIds: List<String> = emptyList(),
-    val activitySample: ActivitySample? = null
+    val activitySample: ActivitySample? = null,
+    val weighInNotes: Map<String, WeighInNote> = emptyMap(),
+    val weightRemindersEnabled: Boolean = true
 )
 
 object BackupCrypto {
@@ -191,7 +197,17 @@ object BackupJson {
         put("foodLogs", JSONArray().apply { payload.foodLogs.forEach { put(it.toJson()) } })
         put("dailyExtras", JSONArray().apply { payload.dailyExtras.forEach { put(it.toJson()) } })
         put("healthProfile", payload.healthProfile.toJson())
-        put("weightEntries", JSONArray().apply { payload.weights.forEach { put(it.toJson()) } })
+        put("weightRemindersEnabled", payload.weightRemindersEnabled)
+        put("weightEntries", JSONArray().apply {
+            payload.weights.forEach { weight ->
+                val row = weight.toJson()
+                payload.weighInNotes[weight.entryId]?.let { note ->
+                    require(weight.source == WeightSource.MANUAL.name && note.sinceEpochMs < weight.recordedAtEpochMs)
+                    row.put("weighIn", note.json())
+                }
+                put(row)
+            }
+        })
         put("walkingSessions", JSONArray().apply { payload.walkingSessions.forEach { put(it.toJson()) } })
         payload.goalAssistant?.let { put("goalAssistant", JSONObject(GoalAssistantCodec.encode(it))) }
         put("deletedProductIds", JSONArray(payload.deletedProductIds))
@@ -221,7 +237,21 @@ object BackupJson {
         require(deleted.distinct().size == deleted.size && deleted.none { id -> products.any { it.productId == id } }) { "Invalid deleted food IDs." }
         val sample = if (schema == 8 && !root.isNull("activitySample"))
             ActivitySampleCodec.decode(root.getJSONObject("activitySample")) else null
-        return BackupPayload(products, productExtras, reports, logs, dailyExtras, goals, healthProfile, weights, walking, assistant, deleted, sample)
+        val notes = mutableMapOf<String, WeighInNote>()
+        if (schema == 8) weights.forEachIndexed { index, weight ->
+            val row = root.getJSONArray("weightEntries").getJSONObject(index)
+            if (!row.isNull("weighIn")) {
+                val note = WeighInNote.decode(row.getJSONObject("weighIn"))
+                require(weight.source == WeightSource.MANUAL.name && note.sinceEpochMs < weight.recordedAtEpochMs) {
+                    "Invalid interval for weigh-in."
+                }
+                notes[weight.entryId] = note
+            }
+        }
+        val enabled = if (schema == 8 && root.has("weightRemindersEnabled"))
+            root.get("weightRemindersEnabled") as? Boolean ?: error("Invalid weigh-in reminder setting.") else true
+        return BackupPayload(products, productExtras, reports, logs, dailyExtras, goals, healthProfile, weights, walking,
+            assistant, deleted, sample, notes, enabled)
     }
 
     private fun validate(

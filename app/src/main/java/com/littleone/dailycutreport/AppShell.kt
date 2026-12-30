@@ -56,7 +56,8 @@ fun DailyCutApp(
     settingsViewModel: SettingsViewModel,
     plannerSettingsViewModel: PlannerSettingsViewModel,
     ocrViewModel: OcrViewModel,
-    scannerLaunchRequests: State<Int>? = null
+    scannerLaunchRequests: State<Int>? = null,
+    reminders: WeighInReminders? = null
 ) {
     DailyCutTheme {
         val navController = rememberNavController()
@@ -352,6 +353,13 @@ fun DailyCutApp(
             }
             if (route != "scanner" && route != "ocr" && route != "product-editor") {
                 FoodWorkflowDialogs(foodsViewModel)
+            }
+            if (reminders != null) {
+                val canShow = Destination.entries.any { it.route == route } &&
+                    foodState.workflow == FoodWorkflowState.Idle &&
+                    !foodState.cartVisible && !foodState.cartSubmitting && foodState.cartDateConflict == null &&
+                    !foodState.draftReplacementPending
+                WeightReminderHost(reminders, healthViewModel, canShow, showMessage)
             }
         }
     }

@@ -10,13 +10,33 @@ test('activity summaries survive browser storage without treating missing intens
       distanceKm:null,providerActiveKcal:null,providerTotalKcal:null,exercise:null,cadence:null,stepWindows:null,
       intensity:i===27?{moderateMs:60000,vigorousMs:0,conflictingMs:0}:null}))};
   const state=M.empty('2026-12-29'),store=storage({});
+  sample.days[27].sources={intensity:['com.example.motion']};
   state.activitySample=M.validateActivitySample(sample);
   M.save(store,state);
   assert.deepEqual(M.migrate(store).activitySample,sample);
   assert.throws(()=>M.validateActivitySample({...sample,intensityStatus:'NOT_GRANTED'}));
   assert.throws(()=>M.validateActivitySample({...sample,days:sample.days.slice(1)}));
+  sample.days[27].sources.steps=['com.example.steps'];
+  assert.throws(()=>M.validateActivitySample(sample));
+  delete sample.days[27].sources.steps;
   sample.days[27].intensity.moderateMs=-1;
   assert.throws(()=>M.validateActivitySample(sample));
+});
+test('optional interval counts preserve zero and only apply to manual weights',()=>{
+  const date='2026-01-03',state=M.empty(date);
+  const previous={date:'2026-01-01',recordedAtEpochMs:1000,kg:80,source:'HEALTH_CONNECT'};
+  const weight={date,recordedAtEpochMs:2000,kg:82,source:'MANUAL'};
+  assert.equal(M.validateWeighIn(weight),undefined);
+  weight.weighIn={sinceEpochMs:1000,bowelMovements:0};
+  assert.deepEqual(M.validateWeighIn(weight),weight.weighIn);
+  assert.throws(()=>M.validateWeighIn({...weight,source:'HEALTH_CONNECT'}));
+  assert.throws(()=>M.validateWeighIn({...weight,recordedAtEpochMs:1000}));
+  state.weights=[previous,weight];
+  assert.deepEqual(M.weighInContext(state,date,2000),{previous,reference:80});
+  assert.equal(M.weighInContext(state,date,3000).reference,81);
+  const store=storage({});state.weightRemindersEnabled=false;M.save(store,state);
+  assert.equal(M.migrate(store).weightRemindersEnabled,false);
+  assert.deepEqual(M.migrate(store).weights,state.weights);
 });
 test('v8 migration preserves the shared body profile and food history',()=>{
   const old=M.empty('2026-09-23');old.version=8;old.goalAssistant={version:1,profile:{age:30}};

@@ -390,7 +390,8 @@ class HealthConnectManager(private val context: Context) : HealthDataSource {
         check(hasCorePermissions()) { "Grant activity permissions first." }
         return ActivitySampler(hc, context).collect { range ->
             readAllExerciseSessions(hc, range).map { session ->
-                SampleInterval(session.startTime.toEpochMilli(), session.endTime.toEpochMilli(), session.exerciseType)
+                SampleInterval(session.startTime.toEpochMilli(), session.endTime.toEpochMilli(),
+                    session.exerciseType, session.metadata.dataOrigin.packageName)
             }
         }
     }

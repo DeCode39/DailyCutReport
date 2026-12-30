@@ -17,8 +17,11 @@ Schema 8 gains an optional `activitySample` object. Its `version` is 1. `collect
 | intensity | Recorded moderateMs, vigorousMs and conflictingMs. Cross-midnight intervals are clipped. Duplicates only count once. Time marked both moderate and vigorous counts only as conflicting. No intensity records that day means null. |
 | cadence | Sample count and arithmetic mean/peak of recorded steps per minute, not a time-weighted average or intensity classification |
 | stepWindows | Number of reported five-minute windows, windows with positive steps, and largest five-minute count. A moving window does not imply five continuous minutes of activity. |
+| sources (optional) | Distinct app package names per day for `dailyTotals`, `steps` (five-minute windows), `exercise`, `intensity` and `cadence`. Missing means unknown. Daily totals are a combined query, not attribution of each metric. |
 
-Supported devices may offer [recorded intensity](https://developer.android.com/reference/android/health/connect/datatypes/ActivityIntensityRecord) but the tracking app must actually supply it. No intensity is invented from exercise type, steps, or cadence. There is no extended-history or background access. Raw streams, session titles, provider IDs, coordinates and photos are not part of the sample.
+Supported devices may offer [recorded intensity](https://developer.android.com/reference/android/health/connect/datatypes/ActivityIntensityRecord) but the tracking app must actually supply it. No intensity is invented from exercise type, steps, or cadence. There is no extended-history or background access. Raw streams, session titles, record and device IDs, coordinates and photos are not part of the sample.
+
+Starting in 0.19.2, use **Show source apps** to compare contribution days and last seen dates. For example, step windows may continue after exercise sessions stop. A missing package name alone does not prove a permission, device or provider change. Recollect to include these optional diagnostics in an older sample. Treat package names as private when sharing a backup.
 
 ## Preparing calibration
 

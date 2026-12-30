@@ -54,6 +54,9 @@ internal class ActivitySampler(
 
     suspend fun collect(exercises: suspend (TimeRangeFilter) -> List<SampleInterval>): ActivitySample {
         val sessions = exercises(range)
+        val cadenceSources = mutableMapOf<LocalDate, MutableSet<String>>()
+        val stepSources = mutableMapOf<LocalDate, MutableSet<String>>()
+        val intensitySources = mutableMapOf<LocalDate, List<String>>()
         val days = dates.map { date ->
             val a = midnight(date)
             val b = midnight(date.plusDays(1))
@@ -67,33 +70,55 @@ internal class ActivitySampler(
                 total[DistanceRecord.DISTANCE_TOTAL]?.inKilometers,
                 total[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL]?.inKilocalories,
                 total[TotalCaloriesBurnedRecord.ENERGY_TOTAL]?.inKilocalories,
-                summarizeIntervals(a.toEpochMilli(), b.toEpochMilli(), sessions), null, null, null
+                summarizeIntervals(a.toEpochMilli(), b.toEpochMilli(), sessions), null, null, null,
+                buildMap {
+                    val origins = sourcePackages(total.dataOrigins.map { it.packageName })
+                    if (origins.isNotEmpty() && (total[StepsRecord.COUNT_TOTAL] != null ||
+                            total[DistanceRecord.DISTANCE_TOTAL] != null ||
+                            total[ActiveCaloriesBurnedRecord.ACTIVE_CALORIES_TOTAL] != null ||
+                            total[TotalCaloriesBurnedRecord.ENERGY_TOTAL] != null)) put("dailyTotals", origins)
+                    val exercise = intervalSources(a.toEpochMilli(), b.toEpochMilli(), sessions)
+                    if (exercise.isNotEmpty()) put("exercise", exercise)
+                }
             )
         }
-        val intensity = readIntensity()
-        val cadence = optionalSeries { readCadence() }
-        val windows = optionalSeries { readWindows() }
+        val intensity = readIntensity(intensitySources)
+        val cadence = optionalSeries { readCadence(cadenceSources) }
+        val windows = optionalSeries { readWindows(stepSources) }
         return ActivitySample(now.toEpochMilli(), zone.id, intensity.status, cadence.status, windows.status,
             days.map { day -> day.copy(
                 intensity = intensity.byDate[day.date], cadence = cadence.byDate[day.date],
-                stepWindows = windows.byDate[day.date]
+                stepWindows = windows.byDate[day.date],
+                // Never retain partial source lists from a failed or timed-out optional read.
+                sources = buildMap {
+                    putAll(day.sources)
+                    if (day.date in intensity.byDate) intensitySources[day.date]?.takeIf { it.isNotEmpty() }
+                        ?.let { put("intensity", it) }
+                    if (day.date in cadence.byDate) sourcePackages(cadenceSources[day.date].orEmpty())
+                        .takeIf { it.isNotEmpty() }?.let { put("cadence", it) }
+                    if (day.date in windows.byDate) sourcePackages(stepSources[day.date].orEmpty())
+                        .takeIf { it.isNotEmpty() }?.let { put("steps", it) }
+                }
             ) })
     }
 
     @SuppressLint("NewApi") // supportsActivityIntensity checks API 36 or U extension 16.
-    private suspend fun readIntensity(): SampleSeries<RecordedIntensity> {
+    private suspend fun readIntensity(sources: MutableMap<LocalDate, List<String>>): SampleSeries<RecordedIntensity> {
         if (!supportsActivityIntensity()) return SampleSeries(SampleStatus.UNSUPPORTED)
         if (!context.intensityGranted()) return SampleSeries(SampleStatus.NOT_GRANTED)
         return optionalSeries {
             val records = RecordedIntensityReader.intervals(context, start, end)
             dates.mapNotNull { date ->
-                summarizeIntensity(midnight(date).toEpochMilli(), midnight(date.plusDays(1)).toEpochMilli(), records)
+                val a = midnight(date).toEpochMilli()
+                val b = midnight(date.plusDays(1)).toEpochMilli()
+                sources[date] = intervalSources(a, b, records)
+                summarizeIntensity(a, b, records)
                     ?.let { date to it }
             }.toMap()
         }
     }
 
-    private suspend fun readCadence(): Map<LocalDate, StepCadence> {
+    private suspend fun readCadence(sources: MutableMap<LocalDate, MutableSet<String>>): Map<LocalDate, StepCadence> {
         val counts = mutableMapOf<LocalDate, StepCadence>()
         val seen = mutableSetOf<String>()
         var next: String? = null
@@ -106,6 +131,7 @@ internal class ActivitySampler(
                 val rate = sample.rate
                 if (sample.time < start || sample.time >= end || !rate.isFinite() || rate < 0) continue
                 val date = sample.time.atZone(zone).toLocalDate()
+                sources.getOrPut(date) { mutableSetOf() }.add(record.metadata.dataOrigin.packageName)
                 val old = counts[date] ?: StepCadence(0, 0.0, 0.0)
                 val n = old.samples + 1
                 counts[date] = StepCadence(n, old.meanSpm + (rate - old.meanSpm) / n, maxOf(old.peakSpm, rate))
@@ -118,7 +144,7 @@ internal class ActivitySampler(
 
     // Movement distribution is useful even if a provider records no cadence or intensity.
     // A five-minute bucket is NOT a claim that all five minutes were active.
-    private suspend fun readWindows(): Map<LocalDate, StepWindows> {
+    private suspend fun readWindows(sources: MutableMap<LocalDate, MutableSet<String>>): Map<LocalDate, StepWindows> {
         val counts = mutableMapOf<LocalDate, StepWindows>()
         for (chunk in dates.chunked(3)) {
             val a = midnight(chunk.first())
@@ -132,6 +158,7 @@ internal class ActivitySampler(
                 if (bucket.startTime < a || bucket.startTime >= b) continue
                 val steps = bucket.result[StepsRecord.COUNT_TOTAL] ?: continue
                 val date = bucket.startTime.atZone(zone).toLocalDate()
+                bucket.result.dataOrigins.mapTo(sources.getOrPut(date) { mutableSetOf() }) { it.packageName }
                 val old = counts[date] ?: StepWindows(0, 0, 0)
                 counts[date] = StepWindows(old.recorded + 1, old.moving + (if (steps > 0) 1 else 0),
                     maxOf(old.peakStepsIn5Min, steps))
